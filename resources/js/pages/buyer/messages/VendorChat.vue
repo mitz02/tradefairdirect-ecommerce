@@ -1,0 +1,182 @@
+<script setup>
+import BuyerDashboardLayout from "@/components/layout/buyer/BuyerDashboardLayout.vue"
+import Card from "@/components/ui/card.vue"
+import CardContent from "@/components/ui/card-content.vue"
+import CardHeader from "@/components/ui/card-header.vue"
+import CardTitle from "@/components/ui/card-title.vue"
+import Button from "@/components/ui/button.vue"
+import Input from "@/components/ui/input.vue"
+import { router, useForm } from '@inertiajs/vue3'
+import { ArrowLeft, Send, Paperclip, ExternalLink, Store } from 'lucide-vue-next'
+import { ref } from 'vue'
+
+const props = defineProps({
+  vendor: {
+    type: Object,
+    required: true
+  },
+  messages: {
+    type: Array,
+    default: () => []
+  }
+})
+
+const form = useForm({
+  message: '',
+  vendor_id: props.vendor.id,
+  attachments: [],
+})
+
+const fileInput = ref(null)
+
+const openFileInput = () => {
+  fileInput.value?.click()
+}
+
+const handleFileChange = (event) => {
+  const files = Array.from(event.target.files)
+  form.attachments = files
+}
+
+const submit = () => {
+  form.post('/buyer/messages', {
+    data: {
+      vendor_id: props.vendor.id,
+      message: form.message,
+    },
+    forceFormData: true,
+    preserveScroll: true,
+    onSuccess: () => {
+      form.reset()
+      form.vendor_id = props.vendor.id
+      form.attachments = []
+    }
+  })
+}
+</script>
+
+<template>
+  <BuyerDashboardLayout>
+    <div class="p-4 lg:p-6">
+      <Button variant="outline" @click="router.visit('/buyer/messages')" class="mb-4">
+        <ArrowLeft class="h-4 w-4 mr-2" />
+        Back to Messages
+      </Button>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <!-- Messages -->
+        <div class="lg:col-span-2">
+          <Card class="h-[600px] flex flex-col">
+            <CardHeader>
+              <div class="flex items-center gap-3">
+                <Store class="h-5 w-5 text-[#F68B1E]" />
+                <div>
+                  <CardTitle>{{ vendor.store_name || 'Vendor' }}</CardTitle>
+                  <p class="text-sm text-gray-500 dark:text-gray-400">
+                    {{ vendor.user?.name || 'N/A' }}
+                  </p>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent class="flex-1 overflow-y-auto space-y-4">
+              <div
+                v-for="message in messages"
+                :key="message.id"
+                :class="[
+                  'flex',
+                  message.sender_type === 'buyer' ? 'justify-end' : 'justify-start'
+                ]"
+              >
+                <div
+                  :class="[
+                    'max-w-[70%] rounded-lg p-4',
+                    message.sender_type === 'buyer'
+                      ? 'bg-[#F68B1E] text-white'
+                      : 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-white'
+                  ]"
+                >
+                  <p>{{ message.message }}</p>
+                  <div v-if="message.attachments && message.attachments.length > 0" class="mt-2 space-y-2">
+                    <img
+                      v-for="(attachment, index) in message.attachments"
+                      :key="index"
+                      :src="attachment"
+                      alt="Attachment"
+                      class="max-w-full h-auto rounded"
+                    />
+                  </div>
+                  <p class="text-xs mt-2 opacity-75">
+                    {{ new Date(message.created_at).toLocaleString() }}
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+            <CardContent class="border-t pt-4">
+              <form @submit.prevent="submit" class="space-y-2">
+                <div class="flex gap-2">
+                  <Input
+                    v-model="form.message"
+                    placeholder="Type your message..."
+                    class="flex-1"
+                    required
+                  />
+                  <input
+                    ref="fileInput"
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    @change="handleFileChange"
+                    class="hidden"
+                  />
+                  <Button type="button" variant="outline" @click="openFileInput">
+                    <Paperclip class="h-4 w-4" />
+                  </Button>
+                  <Button type="submit" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90" :disabled="form.processing">
+                    <Send class="h-4 w-4" />
+                  </Button>
+                </div>
+                <div v-if="form.attachments.length > 0" class="flex gap-2 flex-wrap">
+                  <span
+                    v-for="(file, index) in form.attachments"
+                    :key="index"
+                    class="text-xs bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded"
+                  >
+                    {{ file.name }}
+                  </span>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+
+        <!-- Vendor Info -->
+        <div>
+          <Card>
+            <CardHeader>
+              <CardTitle>Vendor Information</CardTitle>
+            </CardHeader>
+            <CardContent class="space-y-4 text-sm">
+              <div>
+                <p class="text-gray-500 dark:text-gray-400">Store Name</p>
+                <p class="font-semibold">{{ vendor.store_name || 'N/A' }}</p>
+              </div>
+              <div>
+                <p class="text-gray-500 dark:text-gray-400">Owner</p>
+                <p class="font-semibold">{{ vendor.user?.name || 'N/A' }}</p>
+              </div>
+              <div v-if="vendor.user?.email">
+                <p class="text-gray-500 dark:text-gray-400">Email</p>
+                <p class="font-semibold">{{ vendor.user.email }}</p>
+              </div>
+              <div v-if="vendor.user?.phone">
+                <p class="text-gray-500 dark:text-gray-400">Phone</p>
+                <p class="font-semibold">{{ vendor.user.phone }}</p>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  </BuyerDashboardLayout>
+</template>
+

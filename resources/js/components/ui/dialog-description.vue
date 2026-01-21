@@ -1,0 +1,13 @@
+<script setup>
+import { DialogDescription } from "radix-vue"
+import { cn } from "@/lib/utils"
+</script>
+
+<template>
+  <DialogDescription
+    :class="cn('text-sm text-muted-foreground', $attrs.class)"
+    v-bind="$attrs"
+  >
+    <slot />
+  </DialogDescription>
+</template>
