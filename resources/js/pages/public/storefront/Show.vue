@@ -2,8 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { Link, Head, router, usePage } from '@inertiajs/vue3'
 import EcoFreshTheme from '@/components/storefront/EcoFreshTheme.vue'
-import ModernCleanTheme from '@/components/storefront/ModernCleanTheme.vue'
 import FeaturedHeroTheme from '@/components/storefront/FeaturedHeroTheme.vue'
+import MotifTheme from '@/components/storefront/MotifTheme.vue'
+import StorefrontPagination from '@/components/storefront/StorefrontPagination.vue'
 import { Search, ChevronLeft, ChevronRight, X, ShoppingCart, Eye, Heart, Star, Package, Home, Briefcase } from 'lucide-vue-next'
 
 const route = (name, params = {}) => {
@@ -52,7 +53,8 @@ const props = defineProps({
       featured: [],
       bestsellers: [],
       new_arrivals: [],
-      by_category: {}
+      by_category: {},
+      custom_sections: []
     })
   },
   seo: {
@@ -78,13 +80,52 @@ const props = defineProps({
   search_query: {
     type: String,
     default: ''
+  },
+  storefront_categories: {
+    type: Array,
+    default: () => []
+  },
+  sidebar_categories: {
+    type: Array,
+    default: () => []
+  },
+  cartCount: {
+    type: Number,
+    default: 0
   }
 })
 
 const page = usePage()
 const isAuthenticated = computed(() => !!page.props.auth?.user || !!page.props.auth?.buyer || !!page.props.admin?.user)
+const cartUrl = computed(() => (isAuthenticated.value ? '/buyer/cart' : '/guest/cart'))
+const cartCountLocal = ref(Math.max(0, props.cartCount ?? page.props?.cartCount ?? 0))
 
-const accentColor = computed(() => props.vendor.accent_color || '#F68B1E')
+const accentColor = computed(() => {
+  const colors = props.vendor?.theme_settings?.colors
+  return colors?.accent || colors?.primary || props.vendor.accent_color || '#F68B1E'
+})
+
+const themeBackground = computed(() => {
+  const colors = props.vendor?.theme_settings?.colors
+  return colors?.background || '#FFFFFF'
+})
+
+// Motif theme: sections plus hero_slides and hot_deals from theme_settings
+const motifSections = computed(() => ({
+  ...props.sections,
+  hero_slides: props.vendor?.theme_settings?.hero_slides || [],
+  hot_deals: props.vendor?.theme_settings?.hot_deals || []
+}))
+
+const customSectionsDefault = computed(() => {
+  const list = props.sections?.custom_sections
+  return Array.isArray(list)
+    ? list.map((section) => ({
+      ...section,
+      card_style: (section?.card_style || 'classic').toLowerCase(),
+    }))
+    : []
+})
 
 const logoSrc = computed(() => {
   if (props.vendor.store_logo) {
@@ -189,6 +230,11 @@ const handleSearchBlur = () => {
   }, 200)
 }
 
+const getSectionCardStyle = (section) => {
+  const style = section?.card_style
+  return ['classic', 'overlay', 'minimal'].includes(style) ? style : 'classic'
+}
+
 const nextSlide = () => {
   currentSlide.value = (currentSlide.value + 1) % bannerSlides.value.length
 }
@@ -199,6 +245,28 @@ const prevSlide = () => {
 
 const goToSlide = (index) => {
   currentSlide.value = index
+}
+
+const productsPerPage = computed(() =>
+  Math.max(4, Math.min(48, Number(props.sections?.products_per_page) || 12))
+)
+const customSectionPages = ref({})
+function setCustomSectionPage(idx, page) {
+  customSectionPages.value = { ...customSectionPages.value, [idx]: page }
+}
+function paginatedCustomProducts(custom, idx) {
+  const list = custom?.products || []
+  const per = productsPerPage.value
+  const page = customSectionPages.value[idx] ?? 1
+  return list.slice((page - 1) * per, page * per)
+}
+function customSectionLastPage(custom) {
+  const list = custom?.products || []
+  const per = productsPerPage.value
+  return Math.max(1, Math.ceil(list.length / per))
+}
+function customSectionCurrentPage(idx) {
+  return customSectionPages.value[idx] ?? 1
 }
 
 const formatCurrency = (amount) => {
@@ -246,15 +314,17 @@ const addToCart = (product) => {
   isAddingToCart.value = true
   cartMessage.value = ''
 
-  const cartUrl = isAuthenticated.value ? '/buyer/cart' : '/guest/cart'
+  const url = cartUrl.value
 
-  router.post(cartUrl, {
+  router.post(url, {
     product_id: product.id,
     quantity: 1
   }, {
     preserveScroll: true,
     preserveState: true,
-    onSuccess: () => {
+    onSuccess: (responsePage) => {
+      const next = responsePage?.props?.cartCount
+      if (typeof next === 'number') cartCountLocal.value = next
       cartMessage.value = `${product.name} added to cart!`
       setTimeout(() => {
         cartMessage.value = ''
@@ -271,13 +341,7 @@ const addToCart = (product) => {
 }
 
 const handleCartClick = () => {
-  if (!isAuthenticated.value) {
-    const redirect = encodeURIComponent(window.location.href)
-    router.visit(`/buyer/register?redirect=${redirect}`)
-    return
-  }
-
-  router.visit('/buyer/cart')
+  router.visit(cartUrl.value)
 }
 
 const getGuestWishlist = () => {
@@ -393,14 +457,11 @@ onMounted(() => {
 
   <div 
     class="vendor-storefront min-h-screen"
-    :class="{
-      'bg-white dark:bg-gray-900': vendor.store_design === 'default',
-      'bg-white': vendor.store_design === 'eco_fresh'
-    }"
+    :style="{ backgroundColor: themeBackground }"
   >
-      <!-- Vendor-Specific Header - Only for Default Theme -->
+      <!-- Vendor-Specific Header - Fallback Theme -->
       <header 
-        v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero'"
+        v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif'"
         class="vendor-brand-header sticky top-0 z-50 shadow-md bg-white dark:bg-gray-800 border-b-2 border-gray-200 dark:border-gray-700"
       >
         <div class="container mx-auto px-4 py-4 max-w-7xl">
@@ -474,25 +535,34 @@ onMounted(() => {
                 v-if="showSuggestions && searchSuggestions.length > 0" 
                 class="absolute top-full left-0 right-0 mt-2 bg-white dark:bg-gray-800 rounded-xl shadow-2xl border-2 border-gray-200 dark:border-gray-600 z-50 max-h-96 overflow-y-auto"
               >
-                <Link
+                <div
                   v-for="suggestion in searchSuggestions"
                   :key="suggestion.id"
-                  :href="route('product.show', suggestion.slug)"
                   class="flex items-center gap-4 p-4 hover:bg-orange-50 dark:hover:bg-gray-700 transition-colors border-b border-gray-100 dark:border-gray-700 last:border-b-0"
                 >
-                  <img 
-                    :src="suggestion.image" 
-                    :alt="suggestion.name"
-                    class="w-16 h-16 object-cover rounded-lg border border-gray-200"
-                  />
-                  <div class="flex-1 min-w-0">
-                    <h4 class="font-semibold text-gray-900 dark:text-white truncate">{{ suggestion.name }}</h4>
-                    <p class="text-sm text-gray-500 dark:text-gray-400">{{ suggestion.vendor }}</p>
-                    <p class="text-lg font-bold mt-1 text-orange-600 dark:text-orange-400">
-                      {{ formatCurrency(suggestion.price) }}
-                    </p>
-                  </div>
-                </Link>
+                  <Link :href="route('product.show', suggestion.slug)" class="flex items-center gap-4 flex-1 min-w-0">
+                    <img 
+                      :src="suggestion.image" 
+                      :alt="suggestion.name"
+                      class="w-16 h-16 object-cover rounded-lg border border-gray-200 dark:border-gray-600"
+                    />
+                    <div class="flex-1 min-w-0">
+                      <h4 class="font-semibold text-gray-900 dark:text-white truncate">{{ suggestion.name }}</h4>
+                      <p class="text-sm text-gray-500 dark:text-gray-400">{{ suggestion.vendor }}</p>
+                      <p class="text-lg font-bold mt-1 text-orange-600 dark:text-orange-400">
+                        {{ formatCurrency(suggestion.price) }}
+                      </p>
+                    </div>
+                  </Link>
+                  <button
+                    type="button"
+                    @click.stop="addToCart(suggestion); showSuggestions = false"
+                    class="flex-shrink-0 px-4 py-2 bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white text-sm font-semibold rounded-lg transition-colors flex items-center gap-2"
+                  >
+                    <ShoppingCart class="w-4 h-4" />
+                    Add to Cart
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -530,14 +600,14 @@ onMounted(() => {
 
               <!-- Cart -->
               <Link 
-                href="/buyer/cart" 
+                :href="cartUrl"
                 class="relative flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white font-semibold rounded-lg transition-all shadow-md hover:shadow-lg transform hover:scale-105"
                 title="View Cart"
               >
                 <ShoppingCart class="w-5 h-5" />
                 <span class="hidden sm:inline">Cart</span>
-                <span class="absolute -top-2 -right-2 w-6 h-6 bg-red-600 text-white text-xs font-bold rounded-full flex items-center justify-center border-2 border-white shadow-lg">
-                  0
+                <span class="absolute -top-2 -right-2 min-w-[1.5rem] h-6 px-1.5 bg-red-600 text-white text-xs font-bold rounded-full flex items-center justify-center border-2 border-white shadow-lg">
+                  {{ cartCountLocal }}
                 </span>
               </Link>
             </nav>
@@ -564,13 +634,39 @@ onMounted(() => {
             >
               <X class="h-4 w-4 text-gray-500" />
             </button>
+            <!-- Mobile search suggestions -->
+            <div
+              v-if="showSuggestions && searchSuggestions.length > 0"
+              class="absolute top-full left-0 right-0 mt-2 bg-white dark:bg-gray-800 rounded-xl shadow-2xl border-2 border-gray-200 dark:border-gray-600 z-50 max-h-64 overflow-y-auto"
+            >
+              <div
+                v-for="suggestion in searchSuggestions"
+                :key="suggestion.id"
+                class="flex items-center gap-3 p-3 hover:bg-orange-50 dark:hover:bg-gray-700 border-b border-gray-100 dark:border-gray-700 last:border-b-0"
+              >
+                <Link :href="route('product.show', suggestion.slug)" class="flex items-center gap-3 flex-1 min-w-0">
+                  <img :src="suggestion.image" :alt="suggestion.name" class="w-12 h-12 object-cover rounded-lg border border-gray-200 dark:border-gray-600" />
+                  <div class="flex-1 min-w-0">
+                    <h4 class="font-semibold text-gray-900 dark:text-white text-sm truncate">{{ suggestion.name }}</h4>
+                    <p class="text-lg font-bold text-orange-600 dark:text-orange-400">{{ formatCurrency(suggestion.price) }}</p>
+                  </div>
+                </Link>
+                <button
+                  type="button"
+                  @click.stop="addToCart(suggestion); showSuggestions = false"
+                  class="flex-shrink-0 p-2 bg-orange-500 hover:bg-orange-600 text-white rounded-lg"
+                >
+                  <ShoppingCart class="w-4 h-4" />
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </header>
 
-      <!-- Banner Slider - Only for Default Theme -->
+      <!-- Banner Slider - Fallback Theme -->
       <section 
-        v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero'"
+        v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif'"
         class="vendor-banner-slider relative overflow-hidden h-[280px] md:h-[380px] lg:h-[420px]"
       >
         <div 
@@ -645,8 +741,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Store Stats - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero'" class="bg-white dark:bg-gray-900 py-6">
+      <!-- Store Stats - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif'" class="bg-white dark:bg-gray-900 py-6">
         <div class="container mx-auto px-4 max-w-7xl">
           <div class="flex flex-wrap items-center justify-center gap-8 md:gap-12">
             <!-- Products Stat -->
@@ -712,8 +808,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Featured Products Section - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && sections.featured && sections.featured.length > 0" id="featured" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
+      <!-- Featured Products Section - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif' && sections.featured && sections.featured.length > 0" id="featured" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
         <div class="flex items-center justify-between mb-8">
           <div>
             <h2 class="text-3xl font-bold text-gray-900 dark:text-white mb-2">Featured Products</h2>
@@ -773,8 +869,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Bestsellers Section - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && sections.bestsellers && sections.bestsellers.length > 0" id="bestsellers" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
+      <!-- Bestsellers Section - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif' && sections.bestsellers && sections.bestsellers.length > 0" id="bestsellers" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
         <div class="flex items-center justify-between mb-8">
           <div>
             <h2 class="text-3xl font-bold text-gray-900 dark:text-white mb-2">Bestsellers</h2>
@@ -824,8 +920,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Categories Section - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && sections.by_category && Object.keys(sections.by_category).length > 0" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
+      <!-- Categories Section - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif' && sections.by_category && Object.keys(sections.by_category).length > 0" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
         <h2 class="text-3xl font-bold mb-8 text-gray-900 dark:text-white">Shop by Category</h2>
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           <div 
@@ -869,8 +965,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- New Arrivals Section - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && sections.new_arrivals && sections.new_arrivals.length > 0" id="new-arrivals" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
+      <!-- New Arrivals Section - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif' && sections.new_arrivals && sections.new_arrivals.length > 0" id="new-arrivals" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
         <div class="flex items-center justify-between mb-8">
           <div>
             <h2 class="text-3xl font-bold text-gray-900 dark:text-white mb-2">New Arrivals</h2>
@@ -942,6 +1038,9 @@ onMounted(() => {
             :sections="sections"
             :vendor="vendor"
             :stats="stats"
+            :storefront-categories="storefront_categories"
+            :cart-count="cartCountLocal"
+            :cart-url="cartUrl"
             @quick-view="openQuickView"
             @add-to-cart="addToCart"
           />
@@ -955,6 +1054,10 @@ onMounted(() => {
             :sections="sections"
             :vendor="vendor"
             :stats="stats"
+            :storefront-categories="storefront_categories"
+            :sidebar-categories="sidebar_categories"
+            :cart-count="cartCountLocal"
+            :cart-url="cartUrl"
             @quick-view="openQuickView"
             @add-to-cart="addToCart"
             @toggle-wishlist="toggleWishlist"
@@ -962,12 +1065,19 @@ onMounted(() => {
           />
         </div>
 
-        <!-- Modern Clean Theme -->
-        <div v-else-if="vendor.store_design === 'default'">
-          <ModernCleanTheme 
+        <!-- Motif Theme -->
+        <div v-else-if="vendor.store_design === 'motif'">
+          <MotifTheme 
             :products="products.data || []"
             :accent-color="accentColor"
-            :sections="sections"
+            :sections="motifSections"
+            :storefront-categories="storefront_categories"
+            :sidebar-categories="sidebar_categories"
+            :vendor="vendor"
+            :motif-hero-banner="vendor.motif_hero_banner"
+            :cart-count="cartCountLocal"
+            :cart-url="cartUrl"
+            :stats="stats"
             @quick-view="openQuickView"
             @add-to-cart="addToCart"
           />
@@ -975,10 +1085,244 @@ onMounted(() => {
 
         <!-- Fallback Default Theme (for other theme types) -->
         <div v-else>
+          <!-- Categories (admin-created) – show when available -->
+          <section v-if="storefront_categories && storefront_categories.length" class="mb-12">
+            <div class="flex items-center justify-between mb-6">
+              <h2 class="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">Shop by Category</h2>
+              <Link href="/products" class="text-orange-600 dark:text-orange-400 font-semibold hover:underline">View all</Link>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+              <Link
+                v-for="cat in storefront_categories"
+                :key="cat.id"
+                :href="cat.link || '/products'"
+                class="group flex flex-col items-center p-4 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-orange-300 dark:hover:border-orange-500 hover:shadow-lg transition-all"
+              >
+                <div class="w-20 h-20 rounded-full overflow-hidden bg-gray-100 dark:bg-gray-700 mb-3">
+                  <img
+                    :src="cat.image || 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=400&h=400&fit=crop'"
+                    :alt="cat.name"
+                    class="w-full h-full object-cover group-hover:scale-110 transition-transform"
+                  />
+                </div>
+                <span class="font-semibold text-gray-900 dark:text-white text-center">{{ cat.name }}</span>
+                <span class="text-sm text-gray-500">{{ cat.products_count || 0 }} products</span>
+              </Link>
+            </div>
+          </section>
+
+          <!-- Custom Sections -->
+          <template v-for="(custom, idx) in customSectionsDefault" :key="'custom-' + idx">
+            <section
+              v-if="custom.products && custom.products.length"
+              :id="`custom-section-${idx}`"
+              class="mb-12"
+            >
+              <div class="mb-6">
+                <h2 class="text-2xl md:text-3xl font-bold text-gray-900 dark:text-white">{{ custom.title || 'Section' }}</h2>
+                <p v-if="custom.subtitle" class="text-gray-600 dark:text-gray-400 mt-2">{{ custom.subtitle }}</p>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 md:gap-6">
+                <div v-for="product in paginatedCustomProducts(custom, idx)" :key="product.id">
+                  <!-- Card style: classic -->
+                  <div
+                    v-if="getSectionCardStyle(custom) === 'classic'"
+                    class="group relative bg-white dark:bg-gray-800 rounded-2xl overflow-hidden shadow-sm hover:shadow-2xl transition-all duration-300 border border-gray-100 dark:border-gray-700 hover:border-orange-300 dark:hover:border-orange-500"
+                  >
+                    <div class="relative aspect-square overflow-hidden bg-gray-100 dark:bg-gray-700">
+                      <Link :href="route('product.show', product.slug)" class="block h-full">
+                        <img
+                          :src="getProductImage(product)"
+                          :alt="product.name"
+                          class="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                        />
+                      </Link>
+                      <div class="absolute top-3 left-3 flex flex-col gap-2">
+                        <span
+                          v-if="product.sale_price"
+                          class="px-3 py-1 bg-gradient-to-r from-red-500 to-pink-500 text-white text-xs font-bold rounded-full shadow-lg"
+                        >
+                          SALE
+                        </span>
+                        <span
+                          v-if="product.is_promoted"
+                          class="px-3 py-1 bg-gradient-to-r from-yellow-400 to-orange-400 text-white text-xs font-bold rounded-full shadow-lg"
+                        >
+                          HOT
+                        </span>
+                        <span
+                          v-if="getStockStatus(product) === 'out_of_stock'"
+                          class="px-3 py-1 bg-gray-900/80 text-white text-xs font-bold rounded-full"
+                        >
+                          OUT OF STOCK
+                        </span>
+                      </div>
+                      <div class="absolute top-3 right-3 flex flex-col gap-2 opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 transition-all duration-300 z-10">
+                        <button
+                          type="button"
+                          @click.stop="openQuickView(product)"
+                          class="w-10 h-10 bg-white dark:bg-gray-800 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-gray-700 dark:text-gray-300 hover:text-orange-600 dark:hover:text-orange-400 hover:scale-110 active:scale-95 transition-transform duration-200"
+                          title="Quick View"
+                        >
+                          <Eye class="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          @click.stop="addToCart(product)"
+                          :disabled="getStockStatus(product) === 'out_of_stock'"
+                          class="w-10 h-10 bg-gradient-to-r from-orange-500 to-red-500 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-white hover:scale-110 active:scale-95 transition-transform duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+                          title="Add to Cart"
+                        >
+                          <ShoppingCart class="w-5 h-5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div class="p-4">
+                      <Link :href="route('product.show', product.slug)" class="block">
+                        <h3 class="font-medium text-gray-900 dark:text-white text-sm mb-2 line-clamp-2 min-h-[2.5rem] group-hover:text-orange-600 dark:group-hover:text-orange-400 transition-colors">
+                          {{ product.name }}
+                        </h3>
+                      </Link>
+                      <div class="flex items-center gap-1 mb-3">
+                        <div class="flex">
+                          <Star
+                            v-for="i in 5"
+                            :key="i"
+                            :class="[
+                              'w-3 h-3',
+                              i <= Math.round(product.average_rating || 4.5)
+                                ? 'text-yellow-400 fill-yellow-400'
+                                : 'text-gray-300 fill-gray-300'
+                            ]"
+                          />
+                        </div>
+                        <span class="text-xs text-gray-500 dark:text-gray-400">
+                          ({{ product.total_reviews || 0 }})
+                        </span>
+                      </div>
+                      <div class="flex items-baseline gap-2">
+                        <span class="text-base font-bold text-orange-600 dark:text-orange-400">
+                          {{ formatCurrency(product.sale_price || product.price) }}
+                        </span>
+                        <span
+                          v-if="product.sale_price"
+                          class="text-sm text-gray-400 dark:text-gray-500 line-through"
+                        >
+                          {{ formatCurrency(product.price) }}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Card style: image with text overlay -->
+                  <div
+                    v-else-if="getSectionCardStyle(custom) === 'overlay'"
+                    class="group relative rounded-2xl overflow-hidden border border-gray-100 dark:border-gray-700 hover:shadow-2xl transition-all bg-gray-900"
+                  >
+                    <Link :href="route('product.show', product.slug)" class="block">
+                      <div class="relative aspect-square">
+                        <img
+                          :src="getProductImage(product)"
+                          :alt="product.name"
+                          class="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                        <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"></div>
+                        <div class="absolute bottom-0 left-0 right-0 p-4 text-white">
+                          <h3 class="font-medium text-sm line-clamp-2 mb-1">{{ product.name }}</h3>
+                          <div class="flex items-center gap-2">
+                            <span v-if="product.sale_price" class="text-xs text-gray-200 line-through">{{ formatCurrency(product.price) }}</span>
+                            <span class="text-base font-bold">{{ formatCurrency(product.sale_price || product.price) }}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </Link>
+                    <div class="absolute top-3 right-3 flex flex-col gap-2 opacity-0 group-hover:opacity-100 transition-opacity z-10">
+                      <button
+                        type="button"
+                        @click.stop="openQuickView(product)"
+                        class="w-9 h-9 bg-white dark:bg-gray-800 rounded-full shadow-lg flex items-center justify-center text-gray-700 dark:text-gray-300"
+                        title="Quick View"
+                      >
+                        <Eye class="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        @click.stop="addToCart(product)"
+                        :disabled="getStockStatus(product) === 'out_of_stock'"
+                        class="w-9 h-9 rounded-full shadow-lg flex items-center justify-center text-white hover:opacity-90 disabled:opacity-50"
+                        :style="{ backgroundColor: accentColor }"
+                        title="Add to Cart"
+                      >
+                        <ShoppingCart class="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Card style: minimal -->
+                  <div
+                    v-else
+                    class="group bg-white dark:bg-gray-800 rounded-2xl overflow-hidden border border-gray-100 dark:border-gray-700 hover:border-orange-300 dark:hover:border-orange-500 hover:shadow-md"
+                  >
+                    <Link :href="route('product.show', product.slug)" class="block">
+                      <div class="relative aspect-square overflow-hidden bg-gray-100 dark:bg-gray-700">
+                        <img
+                          :src="getProductImage(product)"
+                          :alt="product.name"
+                          class="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      </div>
+                    </Link>
+                    <div class="p-4">
+                      <Link :href="route('product.show', product.slug)" class="block">
+                        <h3 class="font-medium text-gray-900 dark:text-white text-sm mb-1 line-clamp-2 min-h-[2.5rem] group-hover:text-orange-600 dark:group-hover:text-orange-400 transition-colors">
+                          {{ product.name }}
+                        </h3>
+                      </Link>
+                      <div class="flex items-baseline gap-2 mb-2">
+                        <span v-if="product.sale_price" class="text-xs text-gray-400 dark:text-gray-500 line-through">{{ formatCurrency(product.price) }}</span>
+                        <span class="text-base font-bold text-orange-600 dark:text-orange-400">
+                          {{ formatCurrency(product.sale_price || product.price) }}
+                        </span>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <button
+                          type="button"
+                          class="px-3 py-1.5 rounded-full text-xs font-semibold border border-gray-200 dark:border-gray-700 hover:border-orange-300 dark:hover:border-orange-500 hover:text-orange-600 dark:hover:text-orange-400"
+                          @click.stop="openQuickView(product)"
+                        >
+                          Quick View
+                        </button>
+                        <button
+                          type="button"
+                          :disabled="getStockStatus(product) === 'out_of_stock'"
+                          class="px-3 py-1.5 rounded-full text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                          :style="{ backgroundColor: accentColor }"
+                          @click.stop="addToCart(product)"
+                        >
+                          Add to cart
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <StorefrontPagination
+                v-if="customSectionLastPage(custom) > 1"
+                :current-page="customSectionCurrentPage(idx)"
+                :last-page="customSectionLastPage(custom)"
+                :total="custom.products.length"
+                :per-page="productsPerPage"
+                :accent-color="accentColor"
+                :scroll-target-id="`custom-section-${idx}`"
+                @page-change="(p) => setCustomSectionPage(idx, p)"
+              />
+            </section>
+          </template>
+
           <!-- Section Header -->
-          <div class="text-center mb-8">
+          <div id="storefront-all-products" class="text-center mb-8 scroll-mt-4">
             <h2 class="text-3xl md:text-4xl font-bold text-gray-900 dark:text-white mb-3">
-              All Products
+              {{ sections.all_products_section?.title || 'All Products' }}
             </h2>
             <p class="text-base text-gray-600 dark:text-gray-400 max-w-2xl mx-auto">
               Browse our complete collection of quality products
@@ -1030,31 +1374,29 @@ onMounted(() => {
                 </span>
               </div>
 
-              <!-- Quick Actions - Show on Hover -->
-              <div class="absolute top-3 right-3 flex flex-col gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                <!-- Quick View -->
+              <!-- Quick Actions - Animated overlay -->
+              <div class="absolute top-3 right-3 flex flex-col gap-2 opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 transition-all duration-300 z-10">
                 <button
-                  @click="openQuickView(product)"
-                  class="w-10 h-10 bg-white dark:bg-gray-800 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-gray-700 dark:text-gray-300 hover:text-orange-600 dark:hover:text-orange-400 hover:scale-110 transition-all"
+                  type="button"
+                  @click.stop="openQuickView(product)"
+                  class="w-10 h-10 bg-white dark:bg-gray-800 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-gray-700 dark:text-gray-300 hover:text-orange-600 dark:hover:text-orange-400 hover:scale-110 active:scale-95 transition-transform duration-200"
                   title="Quick View"
                 >
                   <Eye class="w-5 h-5" />
                 </button>
-
-                <!-- Add to Cart -->
                 <button
-                  @click="addToCart(product)"
+                  type="button"
+                  @click.stop="addToCart(product)"
                   :disabled="getStockStatus(product) === 'out_of_stock'"
-                  class="w-10 h-10 bg-gradient-to-r from-orange-500 to-red-500 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-white hover:scale-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+                  class="w-10 h-10 bg-gradient-to-r from-orange-500 to-red-500 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-white hover:scale-110 active:scale-95 transition-transform duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
                   title="Add to Cart"
                 >
                   <ShoppingCart class="w-5 h-5" />
                 </button>
               </div>
-
-              <!-- Wishlist Button -->
               <button
-                class="absolute bottom-3 right-3 w-9 h-9 bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm rounded-full shadow-md hover:shadow-lg flex items-center justify-center text-gray-600 dark:text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-all opacity-0 group-hover:opacity-100"
+                type="button"
+                class="absolute bottom-3 right-3 w-9 h-9 bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm rounded-full shadow-md hover:shadow-lg flex items-center justify-center text-gray-600 dark:text-gray-400 hover:text-red-500 dark:hover:text-red-400 transition-all opacity-0 group-hover:opacity-100 hover:scale-110 active:scale-95 transition-transform duration-200 z-10"
                 title="Add to Wishlist"
               >
                 <Heart class="w-4 h-4" />
@@ -1124,24 +1466,17 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- Pagination -->
-        <div v-if="products.total > products.per_page" class="mt-8 flex justify-center">
-          <div class="flex flex-wrap gap-2 justify-center">
-            <Link
-              v-for="page in Math.ceil(products.total / products.per_page)"
-              :key="page"
-              :href="`/store/${vendor.store_slug}?page=${page}${searchQuery ? '&search=' + searchQuery : ''}`"
-              :class="[
-                'min-w-[2.5rem] h-10 px-4 rounded-lg font-medium transition-all flex items-center justify-center',
-                page === products.current_page
-                  ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white shadow-lg transform scale-105'
-                  : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 hover:border-orange-300 dark:hover:border-orange-500',
-              ]"
-            >
-              {{ page }}
-            </Link>
-          </div>
-        </div>
+        <!-- All Products pagination (uses vendor rows setting) -->
+        <StorefrontPagination
+          v-if="products.total > products.per_page"
+          :current-page="products.current_page"
+          :last-page="products.last_page"
+          :total="products.total"
+          :per-page="products.per_page"
+          :accent-color="accentColor"
+          scroll-target-id="storefront-all-products"
+          @page-change="(p) => router.get(`/store/${vendor.store_slug}?page=${p}${searchQuery ? '&search=' + encodeURIComponent(searchQuery) : ''}`)"
+        />
       </section>
 
       <!-- Quick View Modal - Global for all themes -->
@@ -1262,6 +1597,7 @@ onMounted(() => {
                   <!-- Action Buttons -->
                   <div class="flex gap-4 mt-auto">
                     <button
+                      type="button"
                       @click="addToCart(selectedProduct)"
                       :disabled="getStockStatus(selectedProduct) === 'out_of_stock' || isAddingToCart"
                       class="flex-1 px-8 py-4 bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white font-bold rounded-xl shadow-lg hover:shadow-xl transform hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none flex items-center justify-center gap-2"
@@ -1270,6 +1606,7 @@ onMounted(() => {
                       {{ isAddingToCart ? 'Adding...' : 'Add to Cart' }}
                     </button>
                     <button
+                      type="button"
                       class="px-6 py-4 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300 font-semibold rounded-xl transition-colors flex items-center justify-center"
                       title="Add to Wishlist"
                     >
@@ -1291,8 +1628,8 @@ onMounted(() => {
         </Transition>
       </Teleport>
 
-      <!-- Vendor Information Section - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero'" class="container mx-auto px-4 py-8 max-w-7xl bg-gray-50 dark:bg-gray-800 rounded-2xl my-6 border border-gray-200 dark:border-gray-700">
+      <!-- Vendor Information Section - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif'" class="container mx-auto px-4 py-8 max-w-7xl bg-gray-50 dark:bg-gray-800 rounded-2xl my-6 border border-gray-200 dark:border-gray-700">
         <div class="max-w-5xl mx-auto">
           <div class="text-center mb-10">
             <h2 class="text-4xl font-bold mb-4 text-gray-900 dark:text-white">About {{ vendor.store_name }}</h2>
@@ -1376,8 +1713,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- FAQ Section - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero'" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
+      <!-- FAQ Section - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif'" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
         <h2 class="text-3xl font-bold mb-8 text-gray-900 dark:text-white text-center">Frequently Asked Questions</h2>
         <div class="max-w-3xl mx-auto space-y-4">
           <details class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 hover:shadow-lg transition-shadow">
@@ -1437,8 +1774,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Testimonials/Reviews Section - Only for Default Theme -->
-      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && reviews && reviews.length > 0" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
+      <!-- Testimonials/Reviews Section - Fallback Theme -->
+      <section v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif' && reviews && reviews.length > 0" class="container mx-auto px-4 py-8 max-w-7xl bg-white dark:bg-gray-900">
         <h2 class="text-3xl font-bold mb-8 text-gray-900 dark:text-white text-center">Customer Reviews</h2>
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           <div 
@@ -1478,8 +1815,8 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Footer - Only for Default Theme -->
-      <footer v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero'" class="vendor-footer mt-6 py-8 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
+      <!-- Footer - Fallback Theme -->
+      <footer v-if="vendor.store_design !== 'eco_fresh' && vendor.store_design !== 'featured_hero' && vendor.store_design !== 'motif'" class="vendor-footer mt-6 py-8 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
         <div class="container mx-auto px-4 max-w-7xl">
           <div class="grid grid-cols-1 md:grid-cols-3 gap-8 mb-8">
             <div>

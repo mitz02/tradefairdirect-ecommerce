@@ -7,7 +7,7 @@ import {
   Wallet, Banknote, History, FileText, Ticket, PlusSquare, Megaphone, Settings,
   BarChart, LineChart, Award, Users, Receipt, MessageSquare, MessageCircle,
   LifeBuoy, Bell, UserCircle, Lock, CreditCard, Crown, Share2, Key, Star, TrendingUp, BarChart2, MessageSquareText, ShieldCheck,
-  ChevronRight, Zap
+  ChevronRight, Zap, Image, Sparkles
 } from 'lucide-vue-next'
 
 import Sheet from "@/components/ui/sheet.vue"
@@ -109,6 +109,8 @@ const navigationItems = computed(() => {
           { to: "/vendor/coupons/create", icon: PlusSquare, label: "Create Coupon" },
           { to: "/vendor/coupons/promotions-deals", icon: Megaphone, label: "Promotions & Deals" },
           { to: "/vendor/banner-promotions", icon: Megaphone, label: "Banner Promotions" },
+          { to: "/vendor/banner-customizer", icon: Image, label: "Hero Banner Customizer" },
+          { to: "/vendor/sponsored-products", icon: Sparkles, label: "Sponsored Products" },
         ],
       },
       {

@@ -65,7 +65,7 @@ const trackingForm = useForm({
 
 const handleMarkAsShipped = (orderId, trackingNumber = null) => {
   const form = useForm({
-    status: 'in_transit',
+    status: 'shipped',
     tracking_number: trackingNumber || trackingForm.tracking_number,
   })
   

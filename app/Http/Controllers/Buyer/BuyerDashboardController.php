@@ -4,8 +4,6 @@ namespace App\Http\Controllers\Buyer;
 
 use App\Http\Controllers\Controller;
 use App\Models\VendorJob;
-use App\Models\Buyer\BuyerFile;
-use App\Models\AdminJobSetting;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -118,28 +116,11 @@ class BuyerDashboardController extends Controller
             ->limit(5)
             ->get();
 
-        // Buyer's uploaded files
-        $uploadedFiles = BuyerFile::where('buyer_id', $buyer->id)
-            ->where('is_active', true)
-            ->latest()
-            ->limit(3)
-            ->get();
-        
-        $uploadedFilesCount = BuyerFile::where('buyer_id', $buyer->id)
-            ->where('is_active', true)
-            ->count();
-
-        $settings = AdminJobSetting::getSettings();
-
         return Inertia::render('buyer/dashboard/Index', [
             'stats' => $stats,
             'recentOrders' => $recentOrders,
             'recentNotifications' => $recentNotifications,
             'availableJobs' => $availableJobs,
-            'uploadedFiles' => $uploadedFiles,
-            'uploadedFilesCount' => $uploadedFilesCount,
-            'maxFiles' => $settings->max_buyer_files ?? 5,
-            'allowedTypes' => $settings->allowed_file_types ?? ['pdf', 'doc', 'docx', 'txt'],
         ]);
     }
 }

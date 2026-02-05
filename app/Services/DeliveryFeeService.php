@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\VendorProduct;
 use App\Models\Buyer\BuyerOrder;
+use App\Models\AdminSetting;
 
 class DeliveryFeeService
 {
@@ -58,8 +59,11 @@ class DeliveryFeeService
         // Convert weight to kg for calculation
         $weightKg = $this->convertToKg($product->weight, $product->weight_unit);
         
-        // Base fee per kg: 50 NGN per kg
-        $baseFeePerKg = 50;
+        // Get shipping cost per kg from admin settings
+        $shippingSettings = AdminSetting::getValue('admin_settings_tax_shipping', [
+            'shipping_cost_per_kg' => 500, // Default: ₦500 per kg
+        ]);
+        $baseFeePerKg = $shippingSettings['shipping_cost_per_kg'] ?? 500;
         
         // Distance multiplier: 10 NGN per km
         $distanceMultiplier = 10;

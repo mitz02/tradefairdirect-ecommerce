@@ -24,9 +24,12 @@ class ApplyVendorDesign
                 ->first();
             
             if ($vendor) {
+                $allowedDesigns = ['eco_fresh', 'featured_hero', 'motif'];
+                $storeDesign = in_array($vendor->store_design, $allowedDesigns, true) ? $vendor->store_design : 'eco_fresh';
+
                 // Set vendor design in session for use in views
                 session([
-                    'vendor_design' => $vendor->store_design ?? 'classic_grid',
+                    'vendor_design' => $storeDesign,
                     'vendor_accent' => $vendor->accent_color ?? '#F68B1E',
                     'vendor_id' => $vendor->id,
                 ]);
@@ -34,7 +37,7 @@ class ApplyVendorDesign
                 // Share vendor data with Inertia
                 if (class_exists(\Inertia\Inertia::class)) {
                     \Inertia\Inertia::share([
-                        'vendor_design' => $vendor->store_design ?? 'classic_grid',
+                        'vendor_design' => $storeDesign,
                         'vendor_accent' => $vendor->accent_color ?? '#F68B1E',
                     ]);
                 }

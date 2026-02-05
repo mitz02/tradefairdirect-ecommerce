@@ -1,11 +1,12 @@
 <script setup>
+import { computed } from 'vue'
 import Card from "@/components/ui/card.vue"
 import CardContent from "@/components/ui/card-content.vue"
 import Progress from "@/components/ui/progress.vue"
 import { Star } from 'lucide-vue-next'
 import { cn } from "@/lib/utils"
 
-defineProps({
+const props = defineProps({
   overallRating: {
     type: Number,
     required: true
@@ -21,8 +22,22 @@ defineProps({
   customerSatisfaction: {
     type: Number,
     required: true
+  },
+  ratingDistribution: {
+    type: Object,
+    default: () => ({ 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 })
   }
 })
+
+const dist = computed(() => props.ratingDistribution || { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 })
+const totalForDistribution = computed(() => {
+  const d = dist.value
+  return (d[5] || 0) + (d[4] || 0) + (d[3] || 0) + (d[2] || 0) + (d[1] || 0)
+})
+const getBarPercent = (star) => {
+  if (totalForDistribution.value === 0) return 0
+  return ((dist.value[star] || 0) / totalForDistribution.value) * 100
+}
 
 const renderStars = (rating) => {
   return Array.from({ length: 5 }, (_, i) => i).map(i => ({
@@ -70,12 +85,12 @@ const renderStars = (rating) => {
     </Card>
 
     <Card class="shadow-sm p-4 bg-white dark:bg-gray-800">
-      <h3 class="font-semibold text-lg mb-3 text-gray-900 dark:text-gray-50">Rating Breakdown (Mock)</h3>
+      <h3 class="font-semibold text-lg mb-3 text-gray-900 dark:text-gray-50">Rating Breakdown</h3>
       <div class="grid gap-2">
         <div v-for="star in [5, 4, 3, 2, 1]" :key="star" class="flex items-center gap-2">
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ star }} <Star class="h-4 w-4 inline-block text-jumia-yellow fill-jumia-yellow" /></span>
-          <Progress :value="star * 20" class="flex-1 h-2 bg-gray-200 dark:bg-gray-700 [&>*]:bg-jumia-yellow" />
-          <span class="text-sm text-muted-foreground">{{ star * 100 }}</span>
+          <span class="text-sm font-medium text-gray-700 dark:text-gray-300 w-16">{{ star }} <Star class="h-4 w-4 inline-block text-jumia-yellow fill-jumia-yellow" /></span>
+          <Progress :value="getBarPercent(star)" class="flex-1 h-2 bg-gray-200 dark:bg-gray-700 [&>*]:bg-jumia-yellow" />
+          <span class="text-sm text-muted-foreground w-10 text-right">{{ dist[star] || 0 }}</span>
         </div>
       </div>
     </Card>

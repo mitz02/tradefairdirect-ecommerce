@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import BuyerDashboardLayout from "@/components/layout/buyer/BuyerDashboardLayout.vue"
 import Card from "@/components/ui/card.vue"
 import CardContent from "@/components/ui/card-content.vue"
@@ -15,7 +15,7 @@ import DialogFooter from "@/components/ui/dialog-footer.vue"
 import Label from "@/components/ui/label.vue"
 import Textarea from "@/components/ui/textarea.vue"
 import { router, useForm } from '@inertiajs/vue3'
-import { Package, Truck, CheckCircle, MessageSquare, MapPin, CreditCard, Clock, Star } from 'lucide-vue-next'
+import { Package, Truck, CheckCircle, MessageSquare, MapPin, CreditCard, Clock, Star, FileDown, AlertCircle, RotateCcw } from 'lucide-vue-next'
 import { toast } from 'sonner'
 
 const props = defineProps({
@@ -23,9 +23,9 @@ const props = defineProps({
     type: Object,
     required: true
   },
-  logisticsOrder: {
-    type: Object,
-    default: null
+  walletBalance: {
+    type: Number,
+    default: 0
   }
 })
 
@@ -37,10 +37,26 @@ const paymentForm = useForm({
   payment_method: 'wallet'
 })
 
+// Return request state
+const showReturnRequestDialog = ref(false)
+const returnRequestForm = useForm({
+  reason: '',
+  amount: 0
+})
+
+// Dispute state
+const showDisputeDialog = ref(false)
+const disputeForm = useForm({
+  order_id: null,
+  type: 'other',
+  subject: '',
+  description: '',
+  evidence: []
+})
+
 // Rating state
 const showProductRatingDialog = ref(false)
 const showVendorRatingDialog = ref(false)
-const showLogisticsRatingDialog = ref(false)
 const selectedProductItem = ref(null)
 
 const productRatingForm = useForm({
@@ -56,15 +72,6 @@ const vendorRatingForm = useForm({
   order_id: null,
   vendor_id: null,
   rating_type: 'vendor',
-  rating: 0,
-  review: '',
-  media: []
-})
-
-const logisticsRatingForm = useForm({
-  order_id: null,
-  logistics_provider_id: null,
-  rating_type: 'logistics',
   rating: 0,
   review: '',
   media: []
@@ -86,14 +93,6 @@ const openVendorRating = () => {
   vendorRatingForm.rating = props.order.existing_ratings?.vendor?.rating || 0
   vendorRatingForm.review = props.order.existing_ratings?.vendor?.review || ''
   showVendorRatingDialog.value = true
-}
-
-const openLogisticsRating = () => {
-  logisticsRatingForm.order_id = props.order.id
-  logisticsRatingForm.logistics_provider_id = props.order.logistics_provider_id
-  logisticsRatingForm.rating = props.order.existing_ratings?.logistics?.rating || 0
-  logisticsRatingForm.review = props.order.existing_ratings?.logistics?.review || ''
-  showLogisticsRatingDialog.value = true
 }
 
 const submitProductRating = () => {
@@ -167,41 +166,6 @@ const submitVendorRating = () => {
   }
 }
 
-const submitLogisticsRating = () => {
-  if (logisticsRatingForm.rating === 0) {
-    toast.error('Please select a rating')
-    return
-  }
-  
-  const isUpdate = props.order.existing_ratings?.logistics?.id
-  
-  if (isUpdate) {
-    logisticsRatingForm.put(`/buyer/ratings/${props.order.existing_ratings.logistics.id}`, {
-      preserveScroll: true,
-      onSuccess: () => {
-        toast.success('Logistics rating updated successfully!')
-        showLogisticsRatingDialog.value = false
-        router.reload({ only: ['order'] })
-      },
-      onError: () => {
-        toast.error('Failed to update rating')
-      }
-    })
-  } else {
-    logisticsRatingForm.post('/buyer/ratings', {
-      preserveScroll: true,
-      onSuccess: () => {
-        toast.success('Logistics rating submitted successfully!')
-        showLogisticsRatingDialog.value = false
-        router.reload({ only: ['order'] })
-      },
-      onError: () => {
-        toast.error('Failed to submit rating')
-      }
-    })
-  }
-}
-
 const setRating = (form, value) => {
   form.rating = value
 }
@@ -218,7 +182,7 @@ const getStatusColor = (status) => {
     pending: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300',
     processing: 'bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-300',
     picked: 'bg-purple-100 text-purple-800 dark:bg-purple-900/20 dark:text-purple-300',
-    in_transit: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/20 dark:text-indigo-300',
+    shipped: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/20 dark:text-indigo-300',
     delivered: 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300',
     completed: 'bg-gray-100 text-gray-800 dark:bg-gray-900/20 dark:text-gray-300',
     cancelled: 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300',
@@ -241,7 +205,7 @@ const statusSteps = [
   { key: 'pending', label: 'Pending', icon: Clock },
   { key: 'processing', label: 'Processing', icon: Package },
   { key: 'picked', label: 'Picked', icon: Package },
-  { key: 'in_transit', label: 'In Transit', icon: Truck },
+  { key: 'shipped', label: 'Shipped', icon: Truck },
   { key: 'delivered', label: 'Delivered', icon: CheckCircle },
   { key: 'completed', label: 'Completed', icon: CheckCircle },
 ]
@@ -249,6 +213,79 @@ const statusSteps = [
 const getCurrentStepIndex = () => {
   return statusSteps.findIndex(step => step.key === props.order.status)
 }
+
+const openDisputeDialog = () => {
+  disputeForm.order_id = props.order.id
+  disputeForm.type = 'other'
+  disputeForm.subject = ''
+  disputeForm.description = ''
+  disputeForm.evidence = []
+  showDisputeDialog.value = true
+}
+
+const submitDispute = () => {
+  if (!disputeForm.subject?.trim()) {
+    toast.error('Please enter a subject')
+    return
+  }
+  if (!disputeForm.description?.trim()) {
+    toast.error('Please describe the issue')
+    return
+  }
+  disputeForm.post('/buyer/support/disputes', {
+    forceFormData: true,
+    preserveScroll: true,
+    onSuccess: () => {
+      toast.success('Dispute submitted successfully')
+      showDisputeDialog.value = false
+      router.reload({ only: ['order'] })
+    },
+    onError: (errors) => {
+      const msg = Object.values(errors).flat().join(', ')
+      toast.error(msg || 'Failed to submit dispute')
+    }
+  })
+}
+
+const openReturnRequestDialog = () => {
+  returnRequestForm.reason = ''
+  returnRequestForm.amount = props.order.total || 0
+  showReturnRequestDialog.value = true
+}
+
+const submitReturnRequest = () => {
+  if (!returnRequestForm.reason?.trim()) {
+    toast.error('Please provide a reason for the return')
+    return
+  }
+  if (!returnRequestForm.amount || returnRequestForm.amount <= 0) {
+    toast.error('Please enter a valid refund amount')
+    return
+  }
+  if (returnRequestForm.amount > (props.order.total || 0)) {
+    toast.error('Refund amount cannot exceed order total')
+    return
+  }
+  returnRequestForm.post(`/buyer/orders/${props.order.id}/return-request`, {
+    preserveScroll: true,
+    onSuccess: () => {
+      toast.success('Return request submitted successfully')
+      showReturnRequestDialog.value = false
+      router.reload({ only: ['order'] })
+    },
+    onError: (errors) => {
+      const msg = Object.values(errors).flat().join(', ')
+      toast.error(msg || 'Failed to submit return request')
+    }
+  })
+}
+
+const hasOpenDispute = computed(() => 
+  props.order.disputes?.some(d => ['open', 'under_review'].includes(d.status))
+)
+const hasPendingReturn = computed(() => 
+  props.order.return_requests?.some(r => ['pending', 'approved'].includes(r.status))
+)
 
 const openPaymentDialog = () => {
   showPaymentDialog.value = true
@@ -261,10 +298,12 @@ const processPayment = () => {
     return
   }
 
-  // Map payment method for backend
   let paymentMethod = paymentForm.payment_method
-  if (paymentMethod === 'card') {
-    paymentMethod = 'flutterwave'
+  if (paymentMethod === 'card') paymentMethod = 'flutterwave'
+
+  if (paymentMethod === 'wallet' && (props.walletBalance || 0) < (props.order.total || 0)) {
+    toast.error(`Insufficient wallet balance. Your balance: ₦${(props.walletBalance || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}. Order total: ₦${(props.order.total || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`)
+    return
   }
 
   paymentForm.payment_method = paymentMethod
@@ -287,7 +326,7 @@ const processPayment = () => {
       }
     },
     onError: (errors) => {
-      const errorMessage = errors.payment 
+      const errorMessage = errors.payment
         ? (Array.isArray(errors.payment) ? errors.payment[0] : errors.payment)
         : (errors.message || 'Payment failed. Please try again.')
       toast.error(errorMessage)
@@ -318,14 +357,6 @@ const processPayment = () => {
             Pay Now
           </Button>
           <Button
-            v-if="order.payment_status === 'paid' && !order.logistics_provider_id && order.status === 'pending'"
-            class="bg-[#F68B1E] hover:bg-[#F68B1E]/90"
-            @click="router.visit(`/buyer/orders/${order.id}/select-logistics`)"
-          >
-            <Truck class="h-4 w-4 mr-2" />
-            Select Logistics Agent
-          </Button>
-          <Button
             v-if="order.payment_status === 'paid'"
             variant="outline"
             @click="router.visit(`/buyer/messages/order/${order.id}`)"
@@ -333,6 +364,14 @@ const processPayment = () => {
             <MessageSquare class="h-4 w-4 mr-2" />
             Message Vendor
           </Button>
+          <a
+            v-if="order.payment_status === 'paid'"
+            :href="`/buyer/orders/${order.id}/receipt/download`"
+            class="inline-flex items-center justify-center gap-2 rounded-md border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent hover:text-accent-foreground"
+          >
+            <FileDown class="h-4 w-4 mr-2" />
+            Download Receipt
+          </a>
           <Button
             v-if="order.status === 'delivered'"
             class="bg-[#F68B1E] hover:bg-[#F68B1E]/90"
@@ -341,6 +380,23 @@ const processPayment = () => {
           >
             <CheckCircle class="h-4 w-4 mr-2" />
             Confirm Delivery
+          </Button>
+          <Button
+            v-if="(order.status === 'delivered' || order.status === 'completed') && !hasOpenDispute"
+            variant="outline"
+            @click="openDisputeDialog"
+            class="border-orange-500 text-orange-600 hover:bg-orange-50"
+          >
+            <AlertCircle class="h-4 w-4 mr-2" />
+            Open Dispute
+          </Button>
+          <Button
+            v-if="(order.status === 'delivered' || order.status === 'completed') && order.payment_status === 'paid' && !hasPendingReturn"
+            variant="outline"
+            @click="openReturnRequestDialog"
+          >
+            <RotateCcw class="h-4 w-4 mr-2" />
+            Request Refund
           </Button>
         </div>
       </div>
@@ -409,8 +465,8 @@ const processPayment = () => {
                     <p class="text-sm text-gray-500 dark:text-gray-400">SKU: {{ item.product_sku }}</p>
                     <p class="text-sm text-gray-500 dark:text-gray-400">Quantity: {{ item.quantity }}</p>
                     <p class="font-semibold text-[#F68B1E] mt-2">{{ formatCurrency(item.total_price) }}</p>
-                    <!-- Rating Button for Completed Orders -->
-                    <div v-if="order.status === 'completed'" class="mt-3">
+                    <!-- Rating Button for Delivered/Completed Orders -->
+                    <div v-if="order.status === 'delivered' || order.status === 'completed'" class="mt-3">
                       <Button
                         v-if="!item.existing_review"
                         variant="outline"
@@ -450,8 +506,8 @@ const processPayment = () => {
             </CardContent>
           </Card>
 
-          <!-- Rating Section for Completed Orders -->
-          <template v-if="order.status === 'completed'">
+          <!-- Rating Section for Delivered/Completed Orders -->
+          <template v-if="order.status === 'delivered' || order.status === 'completed'">
             <!-- Vendor Rating -->
             <Card>
               <CardHeader>
@@ -488,38 +544,6 @@ const processPayment = () => {
                   </Button>
                 </div>
 
-                <!-- Logistics Rating (if logistics exists) -->
-                <div v-if="logisticsOrder && logisticsOrder.logistics_user" class="flex items-center justify-between p-4 border rounded-lg">
-                  <div>
-                    <h4 class="font-semibold text-gray-900 dark:text-white">
-                      Logistics: {{ logisticsOrder.logistics_user?.user?.name }}
-                    </h4>
-                    <div v-if="order.existing_ratings?.logistics" class="flex items-center gap-2 mt-2">
-                      <div class="flex items-center">
-                        <Star
-                          v-for="i in 5"
-                          :key="i"
-                          :class="[
-                            'h-4 w-4',
-                            i <= order.existing_ratings.logistics.rating
-                              ? 'text-yellow-400 fill-yellow-400'
-                              : 'text-gray-300'
-                          ]"
-                        />
-                      </div>
-                      <span class="text-sm text-gray-600 dark:text-gray-400">
-                        {{ order.existing_ratings.logistics.review || 'Rated' }}
-                      </span>
-                    </div>
-                  </div>
-                  <Button
-                    variant="outline"
-                    @click="openLogisticsRating"
-                  >
-                    <Star class="h-4 w-4 mr-2" />
-                    {{ order.existing_ratings?.logistics ? 'Update Rating' : 'Rate Logistics' }}
-                  </Button>
-                </div>
               </CardContent>
             </Card>
           </template>
@@ -571,8 +595,7 @@ const processPayment = () => {
                 </p>
                 <p>{{ order.shipping_address.address_line_1 }}</p>
                 <p v-if="order.shipping_address.address_line_2">{{ order.shipping_address.address_line_2 }}</p>
-                <p>{{ order.shipping_address.city }}, {{ order.shipping_address.state }}</p>
-                <p>{{ order.shipping_address.postal_code }}</p>
+                <p>{{ order.shipping_address.city }}, {{ order.shipping_address.state }}{{ order.shipping_address.postal_code ? ' ' + order.shipping_address.postal_code : '' }}</p>
                 <p>{{ order.shipping_address.country }}</p>
                 <p class="mt-2">{{ order.shipping_address.phone }}</p>
               </div>
@@ -623,48 +646,6 @@ const processPayment = () => {
             </CardContent>
           </Card>
 
-          <!-- Logistics Info -->
-          <Card v-if="logisticsOrder && logisticsOrder.logistics_user">
-            <CardHeader>
-              <CardTitle class="flex items-center gap-2">
-                <Truck class="h-5 w-5" />
-                Logistics Agent
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div class="text-sm space-y-2">
-                <div>
-                  <p class="font-semibold text-gray-900 dark:text-white mb-1">
-                    {{ logisticsOrder.logistics_user?.user?.name || 'N/A' }}
-                  </p>
-                  <p class="text-gray-600 dark:text-gray-400">{{ logisticsOrder.logistics_user?.phone || 'N/A' }}</p>
-                </div>
-                <div v-if="logisticsOrder.negotiated_price" class="pt-2 border-t">
-                  <div class="flex justify-between">
-                    <span class="text-gray-600 dark:text-gray-400">Delivery Fee</span>
-                    <span class="font-semibold">{{ formatCurrency(logisticsOrder.negotiated_price) }}</span>
-                  </div>
-                </div>
-                <div v-if="logisticsOrder.status" class="pt-2">
-                  <div class="flex justify-between items-center">
-                    <span class="text-gray-600 dark:text-gray-400">Status</span>
-                    <span
-                      :class="[
-                        'px-2 py-1 rounded text-xs font-medium',
-                        logisticsOrder.status === 'completed' || logisticsOrder.status === 'delivered'
-                          ? 'bg-green-100 text-green-800'
-                          : logisticsOrder.status === 'in_transit' || logisticsOrder.status === 'picked_up'
-                          ? 'bg-blue-100 text-blue-800'
-                          : 'bg-yellow-100 text-yellow-800'
-                      ]"
-                    >
-                      {{ logisticsOrder.status.replace('_', ' ').toUpperCase() }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
         </div>
       </div>
     </div>
@@ -781,54 +762,99 @@ const processPayment = () => {
       </DialogContent>
     </Dialog>
 
-    <!-- Logistics Rating Dialog -->
-    <Dialog :open="showLogisticsRatingDialog" @update:open="showLogisticsRatingDialog = $event">
-      <DialogContent class="sm:max-w-[600px]">
+    <!-- Return Request Dialog -->
+    <Dialog :open="showReturnRequestDialog" @update:open="showReturnRequestDialog = $event">
+      <DialogContent class="sm:max-w-[500px]">
         <DialogHeader>
-          <DialogTitle>Rate Logistics Agent</DialogTitle>
+          <DialogTitle>Request Refund</DialogTitle>
           <DialogDescription>
-            Rate and review: {{ logisticsOrder?.logistics_user?.user?.name }}
+            Submit a return/refund request for order #{{ order.order_number }}
           </DialogDescription>
         </DialogHeader>
         <div class="grid gap-4 py-4">
           <div>
-            <Label>Rating *</Label>
-            <div class="flex gap-2 mt-2">
-              <button
-                v-for="i in 5"
-                :key="i"
-                @click="setRating(logisticsRatingForm, i)"
-                type="button"
-                class="focus:outline-none"
-              >
-                <Star
-                  :class="[
-                    'h-8 w-8 transition-colors',
-                    i <= logisticsRatingForm.rating
-                      ? 'text-yellow-400 fill-yellow-400'
-                      : 'text-gray-300 hover:text-yellow-300'
-                  ]"
-                />
-              </button>
-            </div>
+            <Label>Reason for return *</Label>
+            <Textarea
+              v-model="returnRequestForm.reason"
+              rows="4"
+              class="mt-1"
+              placeholder="Explain why you're requesting a refund..."
+              required
+            />
           </div>
           <div>
-            <Label for="logistics-review">Review (Optional)</Label>
-            <Textarea
-              id="logistics-review"
-              v-model="logisticsRatingForm.review"
-              placeholder="Share your experience with this logistics agent..."
-              class="mt-1"
-              rows="4"
+            <Label>Refund amount (₦) *</Label>
+            <input
+              v-model.number="returnRequestForm.amount"
+              type="number"
+              step="0.01"
+              min="0"
+              :max="order.total"
+              class="mt-1 w-full px-3 py-2 border rounded-md"
+              placeholder="0.00"
             />
+            <p class="text-sm text-gray-500 mt-1">Order total: {{ formatCurrency(order.total) }}</p>
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" @click="showLogisticsRatingDialog = false">Cancel</Button>
-          <Button @click="submitLogisticsRating" :disabled="logisticsRatingForm.processing" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90">
-            {{ logisticsRatingForm.processing ? 'Submitting...' : 'Submit Rating' }}
+          <Button variant="outline" @click="showReturnRequestDialog = false">Cancel</Button>
+          <Button @click="submitReturnRequest" :disabled="returnRequestForm.processing" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90">
+            {{ returnRequestForm.processing ? 'Submitting...' : 'Submit Request' }}
           </Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Dispute Dialog -->
+    <Dialog :open="showDisputeDialog" @update:open="showDisputeDialog = $event">
+      <DialogContent class="sm:max-w-[600px]">
+        <DialogHeader>
+          <DialogTitle>Open Dispute</DialogTitle>
+          <DialogDescription>
+            Report an issue with order #{{ order.order_number }}
+          </DialogDescription>
+        </DialogHeader>
+        <form @submit.prevent="submitDispute" class="grid gap-4 py-4">
+          <div>
+            <Label>Dispute Type *</Label>
+            <select
+              v-model="disputeForm.type"
+              class="mt-1 w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800"
+            >
+              <option value="damaged">Damaged Item</option>
+              <option value="missing">Missing Item</option>
+              <option value="wrong_item">Wrong Item</option>
+              <option value="quality_issue">Quality Issue</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div>
+            <Label>Subject *</Label>
+            <input
+              v-model="disputeForm.subject"
+              type="text"
+              class="mt-1 w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md"
+              placeholder="Brief summary of the issue"
+              required
+            />
+          </div>
+          <div>
+            <Label>Description *</Label>
+            <Textarea
+              v-model="disputeForm.description"
+              rows="4"
+              class="mt-1"
+              placeholder="Describe the issue in detail..."
+              required
+            />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="showDisputeDialog = false">Cancel</Button>
+            <Button type="submit" :disabled="disputeForm.processing" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90">
+              {{ disputeForm.processing ? 'Submitting...' : 'Submit Dispute' }}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
 
@@ -849,7 +875,8 @@ const processPayment = () => {
                 <input type="radio" v-model="paymentForm.payment_method" value="wallet" class="text-[#F68B1E] focus:ring-[#F68B1E]" />
                 <div class="flex-1">
                   <div class="font-semibold">Wallet</div>
-                  <div class="text-sm text-gray-500">Pay from your wallet balance</div>
+                  <div class="text-sm text-gray-500">Balance: {{ formatCurrency(walletBalance) }}</div>
+                  <p v-if="walletBalance < order.total" class="text-sm text-red-600 dark:text-red-400 mt-1">Insufficient balance</p>
                 </div>
               </label>
               <label class="flex items-center space-x-2 p-3 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800" :class="paymentForm.payment_method === 'card' ? 'border-[#F68B1E] bg-orange-50 dark:bg-orange-900/20' : 'border-gray-300'">

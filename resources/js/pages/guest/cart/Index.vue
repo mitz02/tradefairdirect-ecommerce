@@ -1,8 +1,4 @@
 <script setup>
-import Card from "@/components/ui/card.vue"
-import CardContent from "@/components/ui/card-content.vue"
-import CardHeader from "@/components/ui/card-header.vue"
-import CardTitle from "@/components/ui/card-title.vue"
 import Button from "@/components/ui/button.vue"
 import { Head, router, Link, usePage } from '@inertiajs/vue3'
 import { ShoppingCart, Trash2, Plus, Minus, UserPlus, LogIn, ShoppingBag, ArrowLeft, CheckCircle2, Eye } from 'lucide-vue-next'
@@ -26,6 +22,10 @@ const props = defineProps({
     type: Number,
     default: 0
   },
+  tax_percentage: {
+    type: Number,
+    default: 7.5
+  },
   isGuest: {
     type: Boolean,
     default: true
@@ -33,7 +33,46 @@ const props = defineProps({
   featuredProducts: {
     type: Array,
     default: () => []
+  },
+  sponsoredProducts: {
+    type: Array,
+    default: () => []
+  },
+  productsWithoutWeight: {
+    type: Array,
+    default: () => []
   }
+})
+
+// Combine sponsored (first) + featured for "You May Also Like"
+const youMayAlsoLikeProducts = computed(() => {
+  const sponsored = (props.sponsoredProducts || []).map(p => ({
+    ...p,
+    price: p.price_min ?? p.price,
+    is_sponsored: true,
+    vendor: p.vendor && typeof p.vendor === 'object' ? p.vendor : { id: null, store_name: 'N/A' }
+  }))
+  const featured = (props.featuredProducts || []).map(p => ({
+    ...p,
+    is_sponsored: false,
+    vendor: p.vendor && typeof p.vendor === 'object' ? p.vendor : { id: null, store_name: 'N/A' }
+  }))
+  const seen = new Set(sponsored.map(p => p.id))
+  const filteredFeatured = featured.filter(p => !seen.has(p.id))
+  return [...sponsored, ...filteredFeatured].slice(0, 12)
+})
+
+// Normalize featured products to ensure vendor is always an object (legacy)
+const normalizedFeaturedProducts = computed(() => {
+  return props.featuredProducts.map(product => ({
+    ...product,
+    vendor: product.vendor && typeof product.vendor === 'object' ? product.vendor : {
+      id: null,
+      store_name: 'N/A',
+      store_slug: null,
+      address: null
+    }
+  }))
 })
 
 const formatCurrency = (amount) => {
@@ -43,9 +82,74 @@ const formatCurrency = (amount) => {
   }).format(amount)
 }
 
-const tax = computed(() => props.subtotal * 0.075) // 7.5% tax
-const shipping = computed(() => 0) // Can be calculated
-const total = computed(() => props.subtotal + tax.value + shipping.value)
+const taxRate = computed(() => (props.tax_percentage ?? 7.5) / 100)
+const tax = computed(() => props.subtotal * taxRate.value)
+const shippingFee = ref(0)
+const shippingLoading = ref(false)
+const shippingError = ref(null)
+const shipping = computed(() => shippingFee.value)
+const total = computed(() => props.subtotal + tax.value + shippingFee.value)
+const hasProductsWithoutWeight = computed(() => (props.productsWithoutWeight || []).length > 0)
+
+const getCsrfToken = () => document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
+
+const calculateShipping = async (lat, lng) => {
+  if (lat == null || lng == null || props.cartItems.length === 0) return
+  shippingLoading.value = true
+  try {
+    const res = await fetch('/guest/shipping/calculate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-TOKEN': getCsrfToken(),
+      },
+      body: JSON.stringify({ latitude: Number(lat), longitude: Number(lng) }),
+      credentials: 'same-origin',
+    })
+    const data = await res.json()
+    if (res.ok && data.success) {
+      shippingFee.value = Number(data.shipping_fee) || 0
+      shippingError.value = null
+    } else {
+      shippingError.value = data.error || 'Unable to calculate shipping'
+      shippingFee.value = 0
+    }
+  } catch (_) {
+    shippingFee.value = 0
+    shippingError.value = 'Failed to calculate shipping'
+  } finally {
+    shippingLoading.value = false
+  }
+}
+
+/** Try browser geolocation first (accurate). Fall back to IP-based location if denied/unavailable. */
+const fetchApproximateLocationAndShipping = async () => {
+  if (props.cartItems.length === 0) return
+  const fallbackToIp = async () => {
+    try {
+      const res = await fetch('/guest/location/approximate', { credentials: 'same-origin' })
+      const data = await res.json()
+      if (data.success && data.latitude != null && data.longitude != null) {
+        await calculateShipping(data.latitude, data.longitude)
+      }
+    } catch (_) {
+      // Silently fail
+    }
+  }
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        await calculateShipping(pos.coords.latitude, pos.coords.longitude)
+      },
+      () => fallbackToIp(),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    )
+  } else {
+    await fallbackToIp()
+  }
+}
 
 const updateQuantity = (index, newQuantity) => {
   if (newQuantity < 1) {
@@ -251,6 +355,7 @@ const addProductToCart = (product, e) => {
 
 onMounted(() => {
   window.addEventListener('scroll', updateMobileHeaderCollapsed, { passive: true })
+  fetchApproximateLocationAndShipping()
 })
 
 onBeforeUnmount(() => {
@@ -558,13 +663,25 @@ onBeforeUnmount(() => {
                 <span class="summary-value">{{ formatCurrency(subtotal) }}</span>
               </div>
               <div class="summary-row">
-                <span class="summary-label">Tax (7.5%)</span>
+                <span class="summary-label">Tax ({{ tax_percentage }}%)</span>
                 <span class="summary-value">{{ formatCurrency(tax) }}</span>
               </div>
               <div class="summary-row">
                 <span class="summary-label">Shipping</span>
-                <span class="summary-value summary-value-free">{{ formatCurrency(shipping) }}</span>
+                <span class="summary-value summary-value-shipping" :class="{ 'summary-value-free': shipping === 0 }">
+                  {{ shippingLoading ? 'Calculating...' : formatCurrency(shipping) }}
+                  <button
+                    v-if="!shippingLoading && !hasProductsWithoutWeight"
+                    type="button"
+                    class="shipping-refresh-btn"
+                    title="Use my precise location to recalculate"
+                    @click="fetchApproximateLocationAndShipping"
+                  >
+                    ⟳
+                  </button>
+                </span>
               </div>
+              <p v-if="shippingError" class="text-xs text-red-600 mt-1">{{ shippingError }}</p>
               <div class="summary-divider"></div>
               <div class="summary-row summary-row-total">
                 <span class="summary-label-total">Total</span>
@@ -572,11 +689,20 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div v-if="hasProductsWithoutWeight" class="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              <p class="font-medium">Shipping cannot be calculated. The following product(s) do not have a weight set: {{ (productsWithoutWeight || []).join(', ') }}.</p>
+              <p class="mt-1 text-amber-700">Please remove them from your cart or ask the vendor to add weight before checkout.</p>
+            </div>
+
             <div class="summary-actions">
-              <Link href="/guest/checkout" class="checkout-btn">
+              <Link v-if="!hasProductsWithoutWeight" href="/guest/checkout" class="checkout-btn">
                 <ShoppingBag class="h-5 w-5" />
                 <span>Proceed to Checkout</span>
               </Link>
+              <div v-else class="checkout-btn opacity-60 cursor-not-allowed pointer-events-none">
+                <ShoppingBag class="h-5 w-5" />
+                <span>Proceed to Checkout (fix products without weight first)</span>
+              </div>
               <p class="checkout-note">
                 <i class="bi bi-shield-check"></i>
                 No account required. Continue as guest.
@@ -625,7 +751,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="featured-grid">
           <div 
-            v-for="product in featuredProducts" 
+            v-for="product in normalizedFeaturedProducts" 
             :key="product.id" 
             class="featured-card"
           >
@@ -657,9 +783,12 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="featured-content">
-                <div class="featured-name">{{ product.name }}</div>
-                <div class="featured-price">{{ formatCurrency(product.sale_price || product.price) }}</div>
-                <div v-if="product.vendor?.store_name" class="featured-vendor">
+                <div class="featured-name flex items-center gap-2">
+                  {{ product.name }}
+                  <span v-if="product.is_sponsored" class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 font-medium">Sponsored</span>
+                </div>
+                <div class="featured-price">{{ formatCurrency(product.price_min ?? product.sale_price ?? product.price) }}</div>
+                <div v-if="product.vendor && product.vendor.store_name" class="featured-vendor">
                   {{ product.vendor.store_name }}
                 </div>
               </div>
@@ -1343,6 +1472,27 @@ onBeforeUnmount(() => {
 
 .summary-value-free {
   color: #16a34a;
+}
+
+.summary-value-shipping {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shipping-refresh-btn {
+  padding: 2px 6px;
+  font-size: 14px;
+  border: none;
+  border-radius: 4px;
+  background: #f3f4f6;
+  color: #6b7280;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.shipping-refresh-btn:hover {
+  background: #e5e7eb;
+  color: #f97316;
 }
 
 .summary-divider {

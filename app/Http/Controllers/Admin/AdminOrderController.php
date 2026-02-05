@@ -68,22 +68,44 @@ class AdminOrderController extends Controller
     public function updateStatus(BuyerOrder $order, Request $request)
     {
         $validated = $request->validate([
-            'status' => 'required|in:pending,processing,picked,in_transit,delivered,completed,cancelled',
+            'status' => 'required|in:pending,processing,picked,shipped,delivered,completed,cancelled',
         ]);
-
-        // Check if order has been paid (except for cancelled status)
-        if ($validated['status'] !== 'cancelled' && $order->payment_status !== 'paid') {
-            return back()->withErrors(['payment' => 'Cannot update order status. Payment has not been completed.']);
-        }
 
         $updateData = ['status' => $validated['status']];
         
-        // Set delivered_at when status changes to delivered
-        if ($validated['status'] === 'delivered' && !$order->delivered_at) {
+        // Set delivered_at when status changes to delivered or completed
+        if (in_array($validated['status'], ['delivered', 'completed']) && !$order->delivered_at) {
             $updateData['delivered_at'] = now();
         }
 
         $order->update($updateData);
+
+        // Notify buyer of status update so it reflects in their dashboard
+        if ($order->buyer_id) {
+            \App\Models\Buyer\BuyerNotification::create([
+                'buyer_id' => $order->buyer_id,
+                'type' => 'order_status_update',
+                'title' => 'Order Status Updated',
+                'message' => "Your order #{$order->order_number} status has been updated to " . str_replace('_', ' ', $validated['status']),
+                'data' => ['order_id' => $order->id],
+                'is_read' => false,
+            ]);
+        }
+
+        // Notify vendor of status update so it reflects in their dashboard
+        if ($order->vendor_id) {
+            $vendor = $order->vendor;
+            if ($vendor && $vendor->user_id) {
+                \App\Models\VendorNotification::create([
+                    'vendor_id' => $vendor->user_id,
+                    'type' => 'order_status_update',
+                    'title' => 'Order Status Updated',
+                    'message' => "Order #{$order->order_number} status has been updated to " . str_replace('_', ' ', $validated['status']),
+                    'data' => ['order_id' => $order->id],
+                    'is_read' => false,
+                ]);
+            }
+        }
 
         return back()->with('success', 'Order status updated successfully.');
     }

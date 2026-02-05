@@ -9,9 +9,14 @@ import Input from "@/components/ui/input.vue"
 import { router, useForm } from '@inertiajs/vue3'
 import { Sparkles, ArrowLeft, Search, X } from 'lucide-vue-next'
 import { ref, computed } from 'vue'
+import { PLACEHOLDER_PRODUCT } from '@/lib/constants'
 
 const props = defineProps({
   products: {
+    type: Array,
+    default: () => []
+  },
+  pricingTiers: {
     type: Array,
     default: () => []
   }
@@ -19,6 +24,7 @@ const props = defineProps({
 
 const form = useForm({
   product_id: '',
+  days: '',
   start_date: '',
   end_date: '',
   position: 1,
@@ -43,6 +49,15 @@ const selectProduct = (product) => {
   form.product_id = product.id
   productSearch.value = ''
   showProductModal.value = false
+}
+
+const onPlanChange = () => {
+  if (!form.days) return
+  const today = new Date()
+  const end = new Date(today)
+  end.setDate(end.getDate() + Number(form.days))
+  form.start_date = today.toISOString().slice(0, 10)
+  form.end_date = end.toISOString().slice(0, 10)
 }
 
 const formatCurrency = (amount) => {
@@ -85,13 +100,14 @@ const submit = () => {
               <label class="block text-sm font-medium mb-1">Product *</label>
               <div v-if="selectedProduct" class="border border-gray-200 dark:border-gray-700 rounded-lg p-4 flex items-center gap-4">
                 <img 
-                  :src="selectedProduct.image" 
+                  :src="selectedProduct.image || PLACEHOLDER_PRODUCT" 
                   :alt="selectedProduct.name"
                   class="w-16 h-16 object-cover rounded"
+                  @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
                 />
                 <div class="flex-1">
                   <h4 class="font-medium">{{ selectedProduct.name }}</h4>
-                  <p class="text-sm text-gray-500">{{ selectedProduct.vendor.store_name }}</p>
+                  <p class="text-sm text-gray-500">{{ selectedProduct.vendor?.store_name || 'N/A' }}</p>
                   <p class="text-sm font-semibold text-[#F68B1E] mt-1">
                     {{ formatCurrency(selectedProduct.sale_price || selectedProduct.price) }}
                   </p>
@@ -120,16 +136,32 @@ const submit = () => {
             <CardTitle>Campaign Details</CardTitle>
           </CardHeader>
           <CardContent class="space-y-4">
+            <div v-if="pricingTiers && pricingTiers.length > 0">
+              <label class="block text-sm font-medium mb-1">Plan (duration) *</label>
+              <select
+                v-model="form.days"
+                class="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-gray-900 dark:text-white"
+                @change="onPlanChange"
+              >
+                <option value="">Select a plan</option>
+                <option v-for="tier in pricingTiers" :key="tier.days" :value="tier.days">
+                  {{ tier.days }} days
+                </option>
+              </select>
+              <p class="text-xs text-gray-500 mt-1">Choosing a plan will set start date to today and end date automatically.</p>
+              <p v-if="form.errors.days" class="text-red-500 text-xs mt-1">{{ form.errors.days }}</p>
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label class="block text-sm font-medium mb-1">Start Date *</label>
-                <Input v-model="form.start_date" type="date" required />
+                <label class="block text-sm font-medium mb-1">Start Date {{ pricingTiers?.length ? '(auto-filled from plan)' : '*' }}</label>
+                <Input v-model="form.start_date" type="date" />
                 <p v-if="form.errors.start_date" class="text-red-500 text-xs mt-1">{{ form.errors.start_date }}</p>
               </div>
 
               <div>
-                <label class="block text-sm font-medium mb-1">End Date *</label>
-                <Input v-model="form.end_date" type="date" required />
+                <label class="block text-sm font-medium mb-1">End Date {{ pricingTiers?.length ? '(auto-filled from plan)' : '*' }}</label>
+                <Input v-model="form.end_date" type="date" />
                 <p v-if="form.errors.end_date" class="text-red-500 text-xs mt-1">{{ form.errors.end_date }}</p>
               </div>
             </div>
@@ -149,7 +181,7 @@ const submit = () => {
         </Card>
 
         <div class="flex gap-2">
-          <Button type="submit" :disabled="form.processing || !form.product_id">
+          <Button type="submit" :disabled="form.processing || !form.product_id || (!form.days && (!form.start_date || !form.end_date))">
             <Sparkles class="h-4 w-4 mr-2" />
             Create Sponsored Product
           </Button>
@@ -193,13 +225,14 @@ const submit = () => {
               >
                 <div class="flex items-center gap-4">
                   <img 
-                    :src="product.image" 
+                    :src="product.image || PLACEHOLDER_PRODUCT" 
                     :alt="product.name"
                     class="w-16 h-16 object-cover rounded"
+                    @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
                   />
                   <div class="flex-1">
                     <h4 class="font-medium text-sm">{{ product.name }}</h4>
-                    <p class="text-xs text-gray-500">{{ product.vendor.store_name }}</p>
+                    <p class="text-xs text-gray-500">{{ product.vendor?.store_name || 'N/A' }}</p>
                     <p class="text-sm font-semibold text-[#F68B1E] mt-1">
                       {{ formatCurrency(product.sale_price || product.price) }}
                     </p>

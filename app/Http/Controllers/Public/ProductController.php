@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Public;
 use App\Http\Controllers\Controller;
 use App\Models\VendorProduct;
 use App\Models\VendorProductReview;
+use App\Services\ProductRecommendationService;
 use App\Services\Search\SearchCriteriaResolver;
 use App\Services\Search\ProductQueryBuilder;
 use Illuminate\Http\Request;
@@ -17,13 +18,34 @@ class ProductController extends Controller
 {
     protected SearchCriteriaResolver $criteriaResolver;
     protected ProductQueryBuilder $queryBuilder;
+    protected ProductRecommendationService $recommendationService;
 
     public function __construct(
         SearchCriteriaResolver $criteriaResolver,
-        ProductQueryBuilder $queryBuilder
+        ProductQueryBuilder $queryBuilder,
+        ProductRecommendationService $recommendationService
     ) {
         $this->criteriaResolver = $criteriaResolver;
         $this->queryBuilder = $queryBuilder;
+        $this->recommendationService = $recommendationService;
+    }
+
+    /**
+     * Get product recommendations (for user or popular).
+     */
+    public function recommendations(Request $request)
+    {
+        $limit = min(24, max(4, (int) $request->get('limit', 12)));
+        $productId = $request->filled('product_id') ? (int) $request->get('product_id') : null;
+        $buyerId = auth()->check() ? auth()->id() : null;
+
+        if ($productId) {
+            $products = $this->recommendationService->forProduct($productId, $limit);
+        } else {
+            $products = $this->recommendationService->forUser($buyerId, null, $limit);
+        }
+
+        return response()->json(['products' => $products->values()->all()]);
     }
 
     /**
@@ -110,6 +132,8 @@ class ProductController extends Controller
                     'featured' => $product->featured ?? false,
                     'is_top_product' => $product->is_top_product ?? false,
                     'is_promoted' => $product->isPromoted(),
+                    'is_sponsored' => $product->relationLoaded('activeSponsored') && $product->activeSponsored !== null,
+                    'sponsored_id' => $product->relationLoaded('activeSponsored') && $product->activeSponsored ? $product->activeSponsored->id : null,
                     'is_virtual' => $product->type === 'virtual',
                     'is_digital' => $product->is_digital ?? false,
                     'created_at' => $product->created_at,
@@ -226,6 +250,74 @@ class ProductController extends Controller
             $filters['ai_confidence'] = $criteria->confidence;
         }
 
+        // Get Products Page Hero Banners
+        $productsPageBanners = collect([]);
+        try {
+            if (\Illuminate\Support\Facades\Schema::hasTable('vendor_banners') && \Illuminate\Support\Facades\Schema::hasTable('banner_slots')) {
+                // Products Hero Banner Slot 1 = large banner sliders on products page
+                $productsSlot = \App\Models\BannerSlot::where('code', 'PRODUCTS_HERO_BANNER_1')
+                    ->where('is_active', true)
+                    ->first();
+                
+                if ($productsSlot) {
+                    // Approved banners only: admin-created (vendor_id null) or vendor-created and approved
+                    $productsPageBanners = \App\Models\VendorBanner::with('bannerSlot')
+                        ->active()
+                        ->where('banner_slot_id', $productsSlot->id)
+                        ->orderByRaw('CASE WHEN starts_at IS NOT NULL THEN starts_at ELSE created_at END DESC')
+                        ->orderBy('created_at', 'desc')
+                        ->get()
+                        ->map(function ($banner) {
+                            $slot = $banner->bannerSlot;
+                            $settings = $banner->settings ?? [];
+                            $config = $settings['banner_config'] ?? $settings['hero_banner_config'] ?? null;
+                            $hasCustomizer = $config && is_array($config) && isset($config['textElements']);
+                            $desktopImg = null;
+                            $mobileImg = null;
+                            if ($hasCustomizer && !empty($config['background_image'])) {
+                                $p = $config['background_image'];
+                                $desktopImg = str_starts_with($p, 'http') || str_starts_with($p, '/') ? $p : '/storage/' . $p;
+                            }
+                            if ($banner->desktop_image) {
+                                $desktopImg = $desktopImg ?: '/storage/' . $banner->desktop_image;
+                            }
+                            if ($hasCustomizer && !empty($config['background_image_mobile'])) {
+                                $p = $config['background_image_mobile'];
+                                $mobileImg = str_starts_with($p, 'http') || str_starts_with($p, '/') ? $p : '/storage/' . $p;
+                            }
+                            if ($banner->mobile_image) {
+                                $mobileImg = $mobileImg ?: '/storage/' . $banner->mobile_image;
+                            }
+                            $dw = (int) ($slot->desktop_width_max ?? $slot->desktop_width_min ?? 1400);
+                            $dh = (int) ($slot->desktop_height_max ?? $slot->desktop_height_min ?? 288);
+                            $mw = (int) ($slot->mobile_width_max ?? $slot->mobile_width_min ?? 400);
+                            $mh = (int) ($slot->mobile_height_max ?? $slot->mobile_height_min ?? 240);
+                            return [
+                                'id' => $banner->id,
+                                'desktop_image' => $desktopImg,
+                                'mobile_image' => $mobileImg,
+                                'title' => $banner->title,
+                                'subtitle' => $banner->subtitle,
+                                'discount' => $banner->discount,
+                                'brand' => $banner->brand,
+                                'button_text' => $banner->button_text,
+                                'button_link' => $banner->button_link,
+                                'settings' => $settings,
+                                'banner_config' => $hasCustomizer ? $config : null,
+                                'backgroundColor' => $config['background_color'] ?? null,
+                                'backgroundColorMobile' => $config['background_color_mobile'] ?? null,
+                                'slot_desktop_width' => $dw,
+                                'slot_desktop_height' => $dh,
+                                'slot_mobile_width' => $mw,
+                                'slot_mobile_height' => $mh,
+                            ];
+                        });
+                }
+            }
+        } catch (\Exception $e) {
+            \Log::warning('Error fetching products page banners: ' . $e->getMessage());
+        }
+
         return Inertia::render('public/products/Index', [
             'products' => $products,
             'categories' => $categories,
@@ -237,6 +329,7 @@ class ProductController extends Controller
             'favoriteCount' => $favoriteCount,
             'favoriteIds' => $favoriteIds,
             'compareIds' => $compareIds,
+            'productsPageBanners' => $productsPageBanners,
         ]);
     }
 
@@ -348,9 +441,16 @@ class ProductController extends Controller
                     ];
                 }),
                 'attributes' => $attributeOptions,
-                'vendor' => [
+                'vendor' => $product->vendor ? [
                     'id' => $product->vendor->id ?? null,
                     'store_name' => $product->vendor->store_name ?? 'N/A',
+                    'store_slug' => $product->vendor->store_slug ?? null,
+                    'address' => $product->vendor->user?->address ?? null,
+                ] : [
+                    'id' => null,
+                    'store_name' => 'N/A',
+                    'store_slug' => null,
+                    'address' => null,
                 ],
                 'average_rating' => \App\Models\VendorProductReview::where('product_id', $product->id)
                     ->where('is_approved', true)
@@ -382,26 +482,35 @@ class ProductController extends Controller
         $escapedQuery = str_replace(['%', '_'], ['\%', '\_'], $searchTerm);
         $lowerQuery = strtolower($escapedQuery);
         
-        // Search ONLY by product name (case-insensitive)
-        // This ensures we only show products that actually match the search query
+        // Search by product name OR vendor store name (standard ecommerce autocomplete)
         $products = VendorProduct::where('approval_status', 'approved')
             ->whereIn('status', ['active', 'published'])
-            ->whereRaw('LOWER(name) LIKE ?', ['%' . $lowerQuery . '%'])
+            ->where(function ($q) use ($lowerQuery) {
+                $q->whereRaw('LOWER(name) LIKE ?', ['%' . $lowerQuery . '%'])
+                    ->orWhereHas('vendor', function ($vq) use ($lowerQuery) {
+                        $vq->whereRaw('LOWER(store_name) LIKE ?', ['%' . $lowerQuery . '%']);
+                    });
+            })
             ->with('vendor')
             ->get()
             ->map(function ($product) use ($lowerQuery) {
                 $name = $product->name;
                 $lowerName = strtolower($name);
+                $storeName = strtolower($product->vendor?->store_name ?? '');
+                $nameMatches = str_contains($lowerName, $lowerQuery);
+                $vendorMatches = str_contains($storeName, $lowerQuery);
                 
-                // Calculate relevance score for sorting
-                // Higher score = better match
                 $relevance = 0;
-                if ($lowerName === $lowerQuery) {
-                    $relevance = 100; // Exact match gets highest priority
-                } elseif (strpos($lowerName, $lowerQuery) === 0) {
-                    $relevance = 50; // Starts with query gets second priority
-                } else {
-                    $relevance = 10; // Contains query gets lowest priority
+                if ($nameMatches) {
+                    if ($lowerName === $lowerQuery) {
+                        $relevance = 100;
+                    } elseif (strpos($lowerName, $lowerQuery) === 0) {
+                        $relevance = 50;
+                    } else {
+                        $relevance = 30;
+                    }
+                } elseif ($vendorMatches) {
+                    $relevance = 15;
                 }
                 
                 return [
@@ -410,12 +519,13 @@ class ProductController extends Controller
                     'slug' => $product->slug,
                     'price' => $product->sale_price ?? $product->price,
                     'image' => $this->getFirstImage($product->images ?? []),
-                    'vendor' => $product->vendor->store_name ?? 'N/A',
+                    'vendor' => $product->vendor?->store_name ?? 'N/A',
                     'relevance' => $relevance,
                 ];
             })
+            ->filter(fn ($p) => $p['relevance'] > 0)
             ->sortByDesc('relevance')
-            ->take(10)
+            ->take(12)
             ->values()
             ->map(function ($product) {
                 // Remove relevance from final output
@@ -514,6 +624,7 @@ class ProductController extends Controller
             ->with([
                 'vendor.user',
                 'categories.category',
+                'activeSponsored',
                 'variations' => function ($query) {
                     $query->where('status', 'active');
                 },
@@ -535,28 +646,27 @@ class ProductController extends Controller
             ->where('end_time', '>', now())
             ->first();
 
-        // Related products
-        $relatedProducts = VendorProduct::visibleToBuyers()
-            ->where('id', '!=', $product->id)
-            ->whereHas('categories', function ($query) use ($product) {
-                $query->whereIn('category_id', $product->categories->pluck('category_id'));
-            })
-            ->with(['vendor'])
-            ->limit(8)
-            ->get()
+        // Related products: use recommendation service (includes sponsored at top, similar products)
+        $relatedProducts = $this->recommendationService->forProduct($product->id, 12, true)
             ->map(function ($p) {
                 return [
-                    'id' => $p->id,
-                    'name' => $p->name,
-                    'slug' => $p->slug,
-                    'price' => $p->price,
-                    'sale_price' => $p->sale_price,
-                    'images' => $p->images ?? [],
-                    'vendor' => [
-                        'store_name' => $p->vendor->store_name ?? 'N/A',
-                    ],
+                    'id' => $p['id'],
+                    'name' => $p['name'],
+                    'slug' => $p['slug'],
+                    'price' => $p['price_min'] ?? null,
+                    'sale_price' => null,
+                    'price_display' => $p['price_display'] ?? 'single',
+                    'price_min' => $p['price_min'] ?? null,
+                    'price_max' => $p['price_max'] ?? null,
+                    'image' => $p['image'] ?? null,
+                    'images' => $p['images'] ?? [],
+                    'vendor' => $p['vendor'] ?? ['store_name' => 'N/A'],
+                    'is_sponsored' => $p['is_sponsored'] ?? false,
+                    'sponsored_id' => $p['sponsored_id'] ?? null,
                 ];
-            });
+            })
+            ->values()
+            ->all();
 
         // Reviews
         $reviewsQuery = VendorProductReview::where('product_id', $product->id)
@@ -572,6 +682,18 @@ class ProductController extends Controller
         $totalReviews = VendorProductReview::where('product_id', $product->id)
             ->where('is_approved', true)
             ->count();
+
+        // Vendor rating (from BuyerRating - buyers rating the vendor/store)
+        $vendorAverageRating = 0;
+        $vendorTotalRatings = 0;
+        if ($product->vendor_id) {
+            $vendorAverageRating = \App\Models\Buyer\BuyerRating::where('vendor_id', $product->vendor_id)
+                ->where('rating_type', 'vendor')
+                ->avg('rating') ?? 0;
+            $vendorTotalRatings = \App\Models\Buyer\BuyerRating::where('vendor_id', $product->vendor_id)
+                ->where('rating_type', 'vendor')
+                ->count();
+        }
 
         // Calculate rating distribution from ALL reviews (not just paginated)
         $ratingDistribution = [
@@ -744,6 +866,8 @@ class ProductController extends Controller
                 'type' => $product->type,
                 'is_virtual' => $product->type === 'virtual',
                 'is_digital' => $product->is_digital ?? false,
+                'is_sponsored' => $product->relationLoaded('activeSponsored') && $product->activeSponsored !== null,
+                'allow_reviews' => $product->allow_reviews ?? true,
                 'flash_sale' => $flashSaleData,
                 'variations' => $product->variations->map(function ($variation) {
                     return [
@@ -758,15 +882,15 @@ class ProductController extends Controller
                     ];
                 }),
                 'attributes' => $attributeOptions,
-                'vendor' => [
+                'vendor' => $product->vendor ? [
                     'id' => $product->vendor->id ?? null,
                     'store_name' => $product->vendor->store_name ?? 'N/A',
-                    'store_slug' => null,
+                    'store_slug' => $product->vendor->store_slug ?? null,
                     'user' => [
                         'id' => $product->vendor->user->id ?? null,
                         'name' => $product->vendor->user->name ?? 'N/A',
                     ],
-                ],
+                ] : null,
                 'categories' => $product->categories->map(function ($cat) {
                     return [
                         'id' => $cat->category_id,
@@ -778,19 +902,20 @@ class ProductController extends Controller
             'relatedProducts' => $relatedProducts,
             'reviews' => [
                 'data' => collect($reviews->items())->map(function ($review) {
+                    $buyer = $review->relationLoaded('buyer') ? $review->buyer : null;
                     return [
-                        'id' => $review->id,
-                        'rating' => $review->rating,
-                        'title' => $review->title,
-                        'comment' => $review->comment,
-                        'is_approved' => $review->is_approved,
-                        'is_verified_purchase' => $review->is_verified_purchase,
-                        'created_at' => $review->created_at->toISOString(),
-                        'images' => $review->images ?? [],
-                        'buyer' => [
-                            'id' => $review->buyer->id ?? null,
-                            'name' => $review->buyer->name ?? 'Anonymous',
-                        ],
+                        'id' => $review->id ?? null,
+                        'rating' => (int) ($review->rating ?? 5),
+                        'title' => $review->title ?? null,
+                        'comment' => $review->comment ?? null,
+                        'is_approved' => (bool) ($review->is_approved ?? false),
+                        'is_verified_purchase' => (bool) ($review->is_verified_purchase ?? false),
+                        'created_at' => $review->created_at ? $review->created_at->toISOString() : now()->toISOString(),
+                        'images' => is_array($review->images ?? null) ? $review->images : [],
+                        'buyer' => $buyer ? [
+                            'id' => $buyer->id ?? null,
+                            'name' => $buyer->name ?? 'Anonymous',
+                        ] : ['id' => null, 'name' => 'Anonymous'],
                     ];
                 }),
                 'links' => $reviews->linkCollection()->toArray(),
@@ -804,6 +929,8 @@ class ProductController extends Controller
             'averageRating' => round($averageRating, 1),
             'totalReviews' => $totalReviews,
             'ratingDistribution' => $ratingDistribution,
+            'vendorAverageRating' => round($vendorAverageRating, 1),
+            'vendorTotalRatings' => $vendorTotalRatings,
             'inCart' => $inCart,
             'cartQuantity' => $cartQuantity,
             'isFavorite' => $isFavorite,

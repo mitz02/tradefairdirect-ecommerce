@@ -23,8 +23,22 @@ class ProductQueryBuilder
                      ->where('product_promotions.starts_at', '<=', now())
                      ->where('product_promotions.ends_at', '>=', now());
             })
-            ->select('vendor_products.*')
-            ->with(['vendor', 'categories.category', 'activePromotion', 'variations' => function ($q) {
+            ->leftJoin('sponsored_products', function ($join) {
+                $join->on('vendor_products.id', '=', 'sponsored_products.product_id')
+                     ->where('sponsored_products.is_active', true)
+                     ->where('sponsored_products.start_date', '<=', now())
+                     ->where('sponsored_products.end_date', '>=', now())
+                     ->where(function ($q) {
+                         $q->where('sponsored_products.approval_status', 'approved')
+                           ->orWhereNull('sponsored_products.approval_status')
+                           ->orWhere(function ($q2) {
+                               $q2->whereNotNull('sponsored_products.created_by')
+                                  ->whereNull('sponsored_products.vendor_id');
+                           });
+                     });
+            })
+            ->select('vendor_products.*', DB::raw('sponsored_products.id as sponsored_id'), DB::raw('sponsored_products.position as sponsored_position'))
+            ->with(['vendor', 'categories.category', 'activePromotion', 'activeSponsored', 'variations' => function ($q) {
                 $q->where('status', 'active');
             }]);
 
@@ -42,6 +56,15 @@ class ProductQueryBuilder
             $query->whereHas('categories', function ($q) use ($criteria) {
                 $q->where('category_id', $criteria->categoryId);
             });
+        }
+
+        // Apply homepage section filter (products in this section)
+        if ($criteria->sectionSlug) {
+            $section = \App\Models\HomepageSection::where('slug', $criteria->sectionSlug)->where('is_active', true)->first();
+            if ($section) {
+                $productIds = $section->products()->pluck('vendor_products.id');
+                $query->whereIn('vendor_products.id', $productIds);
+            }
         }
 
         // Apply price range
@@ -78,6 +101,11 @@ class ProductQueryBuilder
         // Apply featured filter
         if ($criteria->featured !== null) {
             $query->where('vendor_products.featured', $criteria->featured);
+        }
+
+        // Apply sponsored filter - only products with active sponsored
+        if ($criteria->sponsored === true) {
+            $query->whereNotNull('sponsored_products.id');
         }
 
         // Apply stock filter
@@ -142,7 +170,8 @@ class ProductQueryBuilder
      */
     public function applySorting(Builder $query, string $sortBy = 'newest', ?string $location = null): Builder
     {
-        // Always prioritize promoted products first
+        // Priority: 1) Sponsored, 2) Promoted, 3) Rest
+        $sponsoredOrder = 'CASE WHEN sponsored_products.id IS NOT NULL THEN 0 ELSE 1 END';
         $promotedOrder = 'CASE WHEN product_promotions.id IS NOT NULL THEN 0 ELSE 1 END';
 
         // If location ranking was applied, prioritize location matches first
@@ -150,34 +179,33 @@ class ProductQueryBuilder
             $query->orderByRaw('location_match_score DESC');
         }
 
+        // Sponsored first (by position, then by created_at), then promoted, then rest
+        $query->orderByRaw($sponsoredOrder)
+              ->orderByRaw('COALESCE(sponsored_products.position, 999) ASC')
+              ->orderByRaw($promotedOrder);
+
         switch ($sortBy) {
             case 'price_low':
-                $query->orderByRaw($promotedOrder)
-                      ->orderByRaw('COALESCE(vendor_products.sale_price, vendor_products.price) ASC');
+                $query->orderByRaw('COALESCE(vendor_products.sale_price, vendor_products.price) ASC');
                 break;
             case 'price_high':
-                $query->orderByRaw($promotedOrder)
-                      ->orderByRaw('COALESCE(vendor_products.sale_price, vendor_products.price) DESC');
+                $query->orderByRaw('COALESCE(vendor_products.sale_price, vendor_products.price) DESC');
                 break;
             case 'name_asc':
-                $query->orderByRaw($promotedOrder)
-                      ->orderBy('vendor_products.name', 'asc');
+                $query->orderBy('vendor_products.name', 'asc');
                 break;
             case 'name_desc':
-                $query->orderByRaw($promotedOrder)
-                      ->orderBy('vendor_products.name', 'desc');
+                $query->orderBy('vendor_products.name', 'desc');
                 break;
             case 'rating':
                 $query->addSelect([
                     DB::raw('(SELECT COALESCE(AVG(rating), 0) FROM vendor_product_reviews WHERE vendor_product_reviews.product_id = vendor_products.id AND vendor_product_reviews.is_approved = 1) as avg_rating')
                 ])
-                ->orderByRaw($promotedOrder)
                 ->orderByRaw('avg_rating DESC');
                 break;
             case 'newest':
             default:
-                $query->orderByRaw($promotedOrder)
-                      ->latest('vendor_products.created_at');
+                $query->latest('vendor_products.created_at');
                 break;
         }
 

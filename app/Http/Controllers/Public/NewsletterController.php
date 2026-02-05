@@ -13,33 +13,42 @@ class NewsletterController extends Controller
      */
     public function subscribe(Request $request)
     {
+        // Normalize email: trim and lowercase so we don't create duplicates (e.g. Test@Mail.com vs test@mail.com)
+        $request->merge([
+            'email' => $request->email ? strtolower(trim($request->email)) : '',
+        ]);
+
         $validated = $request->validate([
             'email' => 'required|email|max:255',
             'name' => 'nullable|string|max:255',
         ]);
 
-        // Check if email already exists
-        $existing = NewsletterSubscription::where('email', $validated['email'])->first();
+        $email = $validated['email'];
+        $name = $validated['name'] ? trim($validated['name']) : null;
+
+        // Check if email already exists (case-insensitive)
+        $existing = NewsletterSubscription::where('email', $email)->first();
 
         if ($existing) {
             if ($existing->is_active) {
                 return back()->with('info', 'You are already subscribed to our newsletter.');
-            } else {
-                // Reactivate subscription
-                $existing->update([
-                    'is_active' => true,
-                    'subscribed_at' => now(),
-                    'unsubscribed_at' => null,
-                    'name' => $validated['name'] ?? $existing->name,
-                ]);
-                return back()->with('success', 'Welcome back! You have been resubscribed to our newsletter.');
             }
+
+            // Reactivate subscription
+            $existing->update([
+                'is_active' => true,
+                'subscribed_at' => now(),
+                'unsubscribed_at' => null,
+                'name' => $name ?? $existing->name,
+            ]);
+
+            return back()->with('success', 'Welcome back! You have been resubscribed to our newsletter.');
         }
 
         // Create new subscription
         NewsletterSubscription::create([
-            'email' => $validated['email'],
-            'name' => $validated['name'] ?? null,
+            'email' => $email,
+            'name' => $name,
             'is_active' => true,
             'subscribed_at' => now(),
         ]);

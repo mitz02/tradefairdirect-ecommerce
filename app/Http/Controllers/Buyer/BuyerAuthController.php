@@ -58,8 +58,12 @@ class BuyerAuthController extends Controller
                 ?? null;
             
             if ($redirectUrl) {
-                $request->session()->forget('redirect_after_login');
-                return redirect($redirectUrl);
+                // Validate redirect URL to prevent open redirects
+                $redirectUrl = $this->validateRedirectUrl($redirectUrl);
+                if ($redirectUrl) {
+                    $request->session()->forget('redirect_after_login');
+                    return redirect($redirectUrl)->with('success', 'Successfully logged in! You\'ll be redirected back to the store.');
+                }
             }
 
             return redirect()->intended(route('buyer.dashboard'));
@@ -163,8 +167,12 @@ class BuyerAuthController extends Controller
                     ?? null;
 
                 if ($redirectUrl) {
-                    $request->session()->forget('redirect_after_login');
-                    return redirect($redirectUrl)->with('success', 'Registration successful! Welcome to iMart.');
+                    // Validate redirect URL to prevent open redirects
+                    $redirectUrl = $this->validateRedirectUrl($redirectUrl);
+                    if ($redirectUrl) {
+                        $request->session()->forget('redirect_after_login');
+                        return redirect($redirectUrl)->with('success', 'Registration successful! Welcome to iMart. You\'ll be redirected back to the store.');
+                    }
                 }
 
                 return redirect()->route('buyer.dashboard')->with('success', 'Registration successful! Welcome to your buyer dashboard.');
@@ -201,6 +209,11 @@ class BuyerAuthController extends Controller
      */
     public function redirectToGoogle(Request $request)
     {
+        // Store redirect URL in session if provided
+        if ($request->has('redirect')) {
+            $request->session()->put('google_oauth_redirect', $request->get('redirect'));
+        }
+        
         // Check if this is an auto-sign-in attempt from homepage
         if ($request->has('auto_signin') || session()->has('google_auto_signin')) {
             $request->session()->put('google_auto_signin', true);
@@ -305,6 +318,17 @@ class BuyerAuthController extends Controller
                 // Transfer guest cart to user cart
                 $this->transferGuestCartToUser($user, $request);
 
+                // Check for redirect URL from session (set during OAuth redirect)
+                $redirectUrl = $request->session()->get('google_oauth_redirect');
+                if ($redirectUrl) {
+                    $request->session()->forget('google_oauth_redirect');
+                    $message = $user->wasRecentlyCreated 
+                        ? 'Welcome! Your account has been created successfully. You\'ll be redirected back to the store.' 
+                        : 'Successfully logged in! You\'ll be redirected back to the store.';
+                    
+                    return redirect($redirectUrl)->with('success', $message);
+                }
+
                 // Check if this was an auto-sign-in (from homepage detection)
                 $isAutoSignIn = $request->session()->has('google_auto_signin') || 
                                ($request->header('Referer') && str_contains($request->header('Referer'), url('/')));
@@ -346,6 +370,40 @@ class BuyerAuthController extends Controller
             return redirect()->route('buyer.login')
                 ->withErrors(['email' => 'Failed to authenticate with Google. Please try again.']);
         }
+    }
+
+    /**
+     * Validate redirect URL to prevent open redirects
+     * Only allow redirects to same domain or store URLs
+     */
+    private function validateRedirectUrl($url)
+    {
+        if (empty($url)) {
+            return null;
+        }
+
+        // Parse the URL
+        $parsed = parse_url($url);
+        
+        // If no scheme/host, treat as relative URL
+        if (!isset($parsed['host'])) {
+            // Allow relative URLs that start with /store/ or are relative paths
+            if (str_starts_with($url, '/store/') || str_starts_with($url, '/')) {
+                return $url;
+            }
+            return null;
+        }
+
+        // Check if URL is from same domain
+        $appUrl = parse_url(config('app.url'));
+        $appHost = $appUrl['host'] ?? null;
+        
+        if ($parsed['host'] === $appHost || $parsed['host'] === 'localhost' || $parsed['host'] === '127.0.0.1') {
+            return $url;
+        }
+
+        // Reject external URLs for security
+        return null;
     }
 
     /**

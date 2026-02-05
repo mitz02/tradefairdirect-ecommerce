@@ -47,7 +47,11 @@ Route::middleware(['auth', \App\Http\Middleware\BuyerMiddleware::class])->prefix
     Route::get('/orders', [BuyerOrderController::class, 'index'])->name('orders.index');
     Route::get('/orders/{order}', [BuyerOrderController::class, 'show'])->name('orders.show');
     Route::post('/orders/{order}/confirm-delivery', [BuyerOrderController::class, 'confirmDelivery'])->name('orders.confirm-delivery');
+    Route::post('/orders/{order}/return-request', [BuyerOrderController::class, 'storeReturnRequest'])->name('orders.return-request');
     Route::post('/orders/{order}/track', [BuyerOrderController::class, 'track'])->name('orders.track');
+    
+    // Order Receipt
+    Route::get('/orders/{order}/receipt/download', [\App\Http\Controllers\Buyer\OrderReceiptController::class, 'download'])->name('orders.receipt.download');
     
     // Cart
     Route::get('/cart', [\App\Http\Controllers\Buyer\BuyerCartController::class, 'index'])->name('cart.index');
@@ -56,6 +60,7 @@ Route::middleware(['auth', \App\Http\Middleware\BuyerMiddleware::class])->prefix
     Route::delete('/cart/{cart}', [\App\Http\Controllers\Buyer\BuyerCartController::class, 'destroy'])->name('cart.destroy');
     Route::post('/cart/clear', [\App\Http\Controllers\Buyer\BuyerCartController::class, 'clear'])->name('cart.clear');
     Route::post('/cart/validate-coupon', [\App\Http\Controllers\Buyer\BuyerCartController::class, 'validateCoupon'])->name('cart.validate-coupon');
+    Route::post('/cart/calculate-shipping', [\App\Http\Controllers\Buyer\BuyerCartController::class, 'calculateShipping'])->name('cart.calculate-shipping');
     Route::post('/cart/checkout', [\App\Http\Controllers\Buyer\BuyerCartController::class, 'checkout'])->name('cart.checkout');
     
     // Payment
@@ -141,14 +146,6 @@ Route::middleware(['auth', \App\Http\Middleware\BuyerMiddleware::class])->prefix
     // Referrals
     Route::get('/referrals', [BuyerReferralController::class, 'index'])->name('referrals.index');
     Route::get('/referrals/stats', [BuyerReferralController::class, 'stats'])->name('referrals.stats');
-    
-    // Logistics Selection
-    Route::get('/orders/{orderId}/select-logistics', [\App\Http\Controllers\Buyer\BuyerLogisticsController::class, 'selectLogistics'])->name('logistics.select');
-    Route::get('/orders/{orderId}/logistics/{logisticsId}', [\App\Http\Controllers\Buyer\BuyerLogisticsController::class, 'showLogistics'])->name('logistics.show');
-    Route::post('/orders/{orderId}/logistics/{logisticsId}/negotiate', [\App\Http\Controllers\Buyer\BuyerLogisticsController::class, 'negotiatePrice'])->name('logistics.negotiate');
-    Route::post('/orders/{orderId}/logistics/{logisticsId}/select', [\App\Http\Controllers\Buyer\BuyerLogisticsController::class, 'selectAndPay'])->name('logistics.select-and-pay');
-    Route::get('/orders/{orderId}/logistics/{logisticsOrderId}/payment', [\App\Http\Controllers\Buyer\BuyerLogisticsController::class, 'payment'])->name('logistics.payment');
-    Route::post('/orders/{orderId}/logistics/{logisticsOrderId}/payment', [\App\Http\Controllers\Buyer\BuyerLogisticsController::class, 'processPayment'])->name('logistics.process-payment');
     
     // Digital Products
     Route::get('/products/{productId}/download', [\App\Http\Controllers\Buyer\BuyerDigitalProductController::class, 'download'])->name('digital-products.download');

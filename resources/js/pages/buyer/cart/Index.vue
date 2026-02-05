@@ -10,6 +10,9 @@ const props = defineProps({
   cartItems: { type: Array, default: () => [] },
   subtotal: { type: Number, default: 0 },
   addresses: { type: Array, default: () => [] },
+  tax_percentage: { type: Number, default: 7.5 },
+  selectedAddressId: { type: [Number, String], default: null },
+  productsWithoutWeight: { type: Array, default: () => [] },
 })
 
 // Bank payment method images - these are in public/images folder
@@ -34,13 +37,18 @@ const appliedCoupon = ref(null)
 const isApplyingCoupon = ref(false)
 
 const selectedItems = ref([])
+const calculatedShipping = ref(0)
+const shippingDistance = ref(0)
+const shippingEstimatedTime = ref(null)
+const shippingError = ref(null)
+const isCalculatingShipping = ref(false)
 
-// Initialize selected items
+// Initialize selected items (use == for id match to handle number/string from API)
 watch(() => props.cartItems, (newItems) => {
   if (newItems.length > 0 && selectedItems.value.length === 0) {
     selectedItems.value = newItems.map(item => item.id)
   } else {
-    selectedItems.value = selectedItems.value.filter(id => newItems.some(item => item.id === id))
+    selectedItems.value = selectedItems.value.filter(id => newItems.some(item => item.id == id))
   }
 }, { immediate: true })
 
@@ -190,17 +198,20 @@ const getVariationInfo = (item) => {
 }
 
 const itemsTotal = computed(() => {
-  return selectedItems.value.reduce((sum, itemId) => {
-    const item = props.cartItems.find(i => i.id === itemId)
+  const calculated = selectedItems.value.reduce((sum, itemId) => {
+    const item = props.cartItems.find(i => i.id == itemId)
     if (!item) return sum
     const price = getSalePrice(item)
     return sum + (price * item.quantity)
   }, 0)
+  if (calculated > 0) return calculated
+  if (selectedItems.value.length > 0 && props.cartItems.length > 0) return props.subtotal ?? 0
+  return 0
 })
 
 const itemsDiscount = computed(() => {
   return selectedItems.value.reduce((sum, itemId) => {
-    const item = props.cartItems.find(i => i.id === itemId)
+    const item = props.cartItems.find(i => i.id == itemId)
     if (!item) return sum
     const original = getOriginalPrice(item)
     const sale = getSalePrice(item)
@@ -209,9 +220,109 @@ const itemsDiscount = computed(() => {
   }, 0)
 })
 
-const tax = computed(() => (itemsTotal.value - couponDiscount.value) * 0.075)
-const shipping = computed(() => 0)
+const taxRate = computed(() => (props.tax_percentage ?? 7.5) / 100)
+const tax = computed(() => (itemsTotal.value - couponDiscount.value) * taxRate.value)
+const shipping = computed(() => calculatedShipping.value)
 const total = computed(() => (itemsTotal.value - couponDiscount.value) + tax.value + shipping.value)
+
+// Calculate shipping using address coordinates vs Shipping Settings (shop location) from admin dashboard
+const calculateShippingCost = async (latitude, longitude) => {
+  if (!latitude || !longitude || selectedItems.value.length === 0) {
+    calculatedShipping.value = 0
+    shippingDistance.value = 0
+    shippingEstimatedTime.value = null
+    shippingError.value = null
+    return
+  }
+
+  isCalculatingShipping.value = true
+  shippingError.value = null
+  try {
+    const response = await axios.post('/buyer/cart/calculate-shipping', {
+      latitude,
+      longitude,
+    })
+
+    if (response.data?.success) {
+      calculatedShipping.value = response.data.shipping_cost ?? 0
+      shippingDistance.value = response.data.distance_km ?? 0
+      shippingEstimatedTime.value = response.data.estimated_delivery_time ?? null
+    } else {
+      shippingError.value = response.data?.error ?? 'Unable to calculate shipping'
+      calculatedShipping.value = 0
+      shippingDistance.value = 0
+      shippingEstimatedTime.value = null
+    }
+  } catch (error) {
+    const errMsg = error.response?.data?.error ?? error.response?.data?.message ?? 'Unable to calculate shipping'
+    shippingError.value = errMsg
+    calculatedShipping.value = 0
+    shippingDistance.value = 0
+    shippingEstimatedTime.value = null
+    if (error.response?.status === 422) {
+      toast.error(errMsg)
+    }
+  } finally {
+    isCalculatingShipping.value = false
+  }
+}
+
+const addresses = computed(() => props.addresses || [])
+
+// Watch for selected items changes to recalculate shipping
+watch(() => selectedItems.value, (newItems, oldItems) => {
+  if (newItems.length !== oldItems?.length && newItems.length > 0) {
+    const aid = form.shipping_address_id
+    const addr = addresses.value.find(a => a.id == aid)
+    if (addr?.latitude && addr?.longitude) {
+      calculateShippingCost(addr.latitude, addr.longitude)
+    }
+  } else if (newItems.length === 0) {
+    calculatedShipping.value = 0
+    shippingDistance.value = 0
+    shippingError.value = null
+  }
+}, { immediate: false })
+
+// Watch for address selection changes
+watch(() => form.shipping_address_id, (newAddressId) => {
+  if (newAddressId) {
+    const addr = addresses.value.find(a => a.id == newAddressId)
+    if (addr?.latitude && addr?.longitude) {
+      calculateShippingCost(addr.latitude, addr.longitude)
+    } else {
+      calculatedShipping.value = 0
+      shippingDistance.value = 0
+      shippingError.value = addr ? 'This address has no location coordinates. Please edit it and set the location on the map.' : null
+    }
+  } else {
+    calculatedShipping.value = 0
+    shippingDistance.value = 0
+    shippingError.value = null
+  }
+})
+
+// Auto-select default address and calculate shipping when cart loads
+onMounted(() => {
+  const addrs = props.addresses || []
+  if (addrs.length > 0) {
+    // Prefer newly added address from checkout flow
+    if (props.selectedAddressId && addrs.some(a => a.id == props.selectedAddressId)) {
+      form.shipping_address_id = String(props.selectedAddressId)
+    } else if (!form.shipping_address_id) {
+      const defaultAddr = addrs.find(a => a.is_default)
+      const addrToSelect = defaultAddr ?? addrs[0]
+      form.shipping_address_id = String(addrToSelect.id)
+    }
+  }
+  // Trigger calculation if we have address + items (watch may not fire on initial form set)
+  if (form.shipping_address_id && selectedItems.value.length > 0) {
+    const addr = addrs.find(a => a.id == form.shipping_address_id)
+    if (addr?.latitude && addr?.longitude) {
+      calculateShippingCost(addr.latitude, addr.longitude)
+    }
+  }
+})
 
 const formatCurrency = (amount) => {
   const n = Number(amount)
@@ -291,7 +402,13 @@ const removeCoupon = () => {
   form.coupon_code = ''
 }
 
+const hasProductsWithoutWeight = computed(() => (props.productsWithoutWeight || []).length > 0)
+
 const checkout = () => {
+  if (hasProductsWithoutWeight.value) {
+    toast.error('Some products in your cart do not have a weight set. Please remove them or ask the vendor to add weight.')
+    return
+  }
   if (!form.shipping_address_id) {
     toast.error('Please select a shipping address')
     return
@@ -331,7 +448,6 @@ const handleSearchKeydown = (event) => {
 
 // Initialize countdown timer system
 onMounted(() => {
-  // Update current time every second for all countdowns
   nowInterval = setInterval(() => {
     nowMs.value = Date.now()
   }, 1000)
@@ -564,6 +680,36 @@ const formatCountdown = (targetMs) => {
           <div class="bg-white border border-gray-200 rounded-lg shadow-lg sticky top-24">
             <div class="px-5 py-4 border-b border-gray-200 bg-gray-50">
               <h2 class="text-lg font-bold text-gray-900">Order Summary</h2>
+              
+              <div class="space-y-2 text-sm">
+                <div class="flex justify-between">
+                  <span class="text-gray-600">Subtotal</span>
+                  <span class="font-semibold">{{ formatCurrency(itemsTotal - couponDiscount) }}</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-gray-600">Tax ({{ tax_percentage }}%)</span>
+                  <span class="font-semibold">{{ formatCurrency(tax) }}</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-gray-600">
+                    Shipping
+                    <span v-if="shippingDistance > 0" class="text-xs text-gray-500">({{ shippingDistance.toFixed(1) }} km)</span>
+                    <span v-if="shippingEstimatedTime" class="text-xs text-gray-500 block">Est. {{ shippingEstimatedTime }}</span>
+                    <span v-if="isCalculatingShipping" class="ml-1 text-xs text-orange-600">Calculating...</span>
+                  </span>
+                  <span class="font-semibold">
+                    {{ isCalculatingShipping ? '...' : formatCurrency(shipping) }}
+                  </span>
+                </div>
+                <p v-if="shippingError" class="text-xs text-red-600 flex items-center gap-1">
+                  <i class="bi bi-exclamation-triangle"></i>
+                  {{ shippingError }}
+                </p>
+                <div v-if="couponDiscount > 0" class="flex justify-between text-green-600">
+                  <span>Coupon Discount</span>
+                  <span class="font-semibold">-{{ formatCurrency(couponDiscount) }}</span>
+                </div>
+              </div>
             </div>
 
             <div class="px-5 py-5 space-y-4">
@@ -577,6 +723,29 @@ const formatCountdown = (targetMs) => {
                 <span class="font-semibold text-green-600">-{{ formatCurrency(itemsDiscount.value + couponDiscount) }}</span>
               </div>
 
+              <div class="flex justify-between text-sm">
+                <span class="text-gray-600">
+                  Tax ({{ tax_percentage }}%):
+                </span>
+                <span class="font-semibold text-gray-900">{{ formatCurrency(tax) }}</span>
+              </div>
+
+              <div class="flex justify-between text-sm">
+                <span class="text-gray-600">
+                  Shipping
+                  <span v-if="shippingDistance > 0" class="text-xs text-gray-500">({{ shippingDistance.toFixed(1) }} km)</span>
+                  <span v-if="shippingEstimatedTime" class="text-xs text-gray-500 block">Est. {{ shippingEstimatedTime }}</span>
+                  <span v-if="isCalculatingShipping" class="ml-1 text-xs text-orange-600">Calculating...</span>
+                </span>
+                <span class="font-semibold text-gray-900">
+                  {{ isCalculatingShipping ? '...' : formatCurrency(shipping) }}
+                </span>
+              </div>
+              <p v-if="shippingError" class="text-xs text-red-600 flex items-center gap-1">
+                <i class="bi bi-exclamation-triangle"></i>
+                {{ shippingError }}
+              </p>
+
               <div class="flex justify-between items-center pt-4 border-t-2 border-gray-300">
                 <div>
                   <span class="text-lg font-bold text-gray-900 block">Total</span>
@@ -589,10 +758,17 @@ const formatCountdown = (targetMs) => {
                 </div>
               </div>
 
+              <div v-if="form.errors.cart" class="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+                {{ Array.isArray(form.errors.cart) ? form.errors.cart[0] : form.errors.cart }}
+              </div>
+              <div v-if="hasProductsWithoutWeight" class="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                <p class="font-medium">Shipping cannot be calculated. The following product(s) do not have a weight set: {{ (productsWithoutWeight || []).join(', ') }}.</p>
+                <p class="mt-1 text-amber-700">Please remove them from your cart or ask the vendor to add weight.</p>
+              </div>
               <button 
                 type="button"
                 @click="checkout"
-                :disabled="form.processing || !form.shipping_address_id || selectedItems.length === 0"
+                :disabled="form.processing || hasProductsWithoutWeight || !form.shipping_address_id || selectedItems.length === 0 || !!shippingError || isCalculatingShipping"
                 class="w-full bg-gradient-to-r from-[#F68B1E] to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-bold py-3 px-6 rounded-xl transition-all duration-200 shadow-lg hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <i class="bi bi-credit-card-2-front-fill text-lg"></i>
@@ -645,18 +821,25 @@ const formatCountdown = (targetMs) => {
                 </label>
                 <select 
                   v-model="form.shipping_address_id" 
-                  class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-orange-500 focus:border-orange-500 bg-white"
+                  class="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:ring-orange-500 focus:border-orange-500 bg-white"
                   required
                 >
-                  <option value="">Select Address</option>
-                  <option v-for="address in addresses" :key="address.id" :value="address.id">
-                    {{ address.label || 'Address' }} - {{ address.address_line_1 }}, {{ address.city }}
+                  <option value="">Select delivery address</option>
+                  <option v-for="addr in addresses" :key="addr.id" :value="addr.id">
+                    {{ addr.label || 'Address' }} – {{ addr.address_line_1 }}, {{ addr.city }}
                   </option>
                 </select>
                 <p v-if="form.errors.shipping_address_id" class="text-xs text-red-600 mt-1">{{ form.errors.shipping_address_id }}</p>
-                <Link href="/buyer/addresses" class="text-xs text-orange-600 hover:text-orange-700 mt-2 inline-block">
-                  <i class="bi bi-plus-circle mr-1"></i>
-                  Add New Address
+                <p v-if="shippingError" class="text-xs text-red-600 mt-1 flex items-center gap-1">
+                  <i class="bi bi-exclamation-triangle"></i>
+                  {{ shippingError }}
+                </p>
+                <Link 
+                  href="/buyer/addresses/create?return_to=checkout" 
+                  class="inline-flex items-center gap-1.5 mt-2 text-sm text-orange-600 hover:text-orange-700 font-medium"
+                >
+                  <i class="bi bi-plus-circle"></i>
+                  Add new address
                 </Link>
               </div>
 

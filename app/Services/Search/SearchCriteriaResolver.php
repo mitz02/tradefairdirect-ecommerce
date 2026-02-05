@@ -93,12 +93,14 @@ class SearchCriteriaResolver
         return new SearchCriteria(
             searchTerm: $aiResult['search'] ?? $request->get('search'),
             categoryId: $categoryId,
+            sectionSlug: $request->get('section'),
             minPrice: $priceRange['min'],
             maxPrice: $priceRange['max'],
             vendorId: $request->get('vendor_id'),
             brand: $brand,
             productType: $request->get('type'),
             featured: $request->has('featured') ? (bool) $request->get('featured') : null,
+            sponsored: $request->has('sponsored') ? (bool) $request->get('sponsored') : null,
             inStock: $aiResult['in_stock'] ?? ($request->has('in_stock') ? (bool) $request->get('in_stock') : null),
             hasDiscount: $aiResult['has_discount'] ?? ($request->has('has_discount') ? (bool) $request->get('has_discount') : null),
             minRating: $aiResult['min_rating'] ?? $request->get('min_rating'),
@@ -119,15 +121,37 @@ class SearchCriteriaResolver
             $request->get('max_price')
         );
 
+        $categoryParam = $request->get('category');
+        $categoryId = null;
+        if ($categoryParam !== null && $categoryParam !== '') {
+            if (is_numeric($categoryParam)) {
+                $categoryId = (int) $categoryParam;
+            } else {
+                $categoryId = \App\Models\ProductCategory::where('slug', $categoryParam)->value('id');
+            }
+        }
+
+        $sectionSlug = $request->get('section');
+        if (is_string($sectionSlug)) {
+            $sectionSlug = trim($sectionSlug);
+            if ($sectionSlug === '') {
+                $sectionSlug = null;
+            }
+        } else {
+            $sectionSlug = null;
+        }
+
         return new SearchCriteria(
             searchTerm: $searchQuery ?? $request->get('search'),
-            categoryId: $request->get('category'),
+            categoryId: $categoryId,
+            sectionSlug: $sectionSlug,
             minPrice: $priceRange['min'],
             maxPrice: $priceRange['max'],
             vendorId: $request->get('vendor_id'),
             brand: $request->get('brand'),
             productType: $request->get('type'),
             featured: $request->has('featured') ? (bool) $request->get('featured') : null,
+            sponsored: $request->has('sponsored') ? (bool) $request->get('sponsored') : null,
             inStock: $request->has('in_stock') ? (bool) $request->get('in_stock') : null,
             hasDiscount: $request->has('has_discount') ? (bool) $request->get('has_discount') : null,
             minRating: $request->get('min_rating'),

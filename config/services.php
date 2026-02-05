@@ -59,4 +59,8 @@ return [
         'merchant_email' => env('PAYSTACK_MERCHANT_EMAIL'),
     ],
 
+    'mapbox' => [
+        'token' => env('MAPBOX_ACCESS_TOKEN', 'pk.eyJ1IjoibWl0eDAyIiwiYSI6ImNta29qMnZxYTA2a2UzZ3NhNDVtazJwNGUifQ.7oWIHr5mzmTRWG2SEmK52Q'),
+    ],
+
 ];

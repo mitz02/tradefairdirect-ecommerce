@@ -22,24 +22,38 @@ class VendorAnalyticsController extends Controller
         }
         
         // Get date range (default: last 30 days)
-        $dateRange = $request->get('range', '30');
-        $startDate = Carbon::now()->subDays($dateRange);
-        
+        $dateRange = (int) $request->get('range', '30');
+        $startDate = Carbon::now()->subDays($dateRange)->startOfDay();
+        $endDate = Carbon::now()->endOfDay();
+
+        // Database-agnostic date extraction (SQLite vs MySQL/PostgreSQL)
+        $driver = DB::connection()->getDriverName();
+        $dateExpr = $driver === 'sqlite'
+            ? "strftime('%Y-%m-%d', created_at)"
+            : 'DATE(created_at)';
+
         // Get sales data for charts (daily sales)
-        $salesData = BuyerOrder::where('vendor_id', $vendor->id)
+        $rawSalesData = BuyerOrder::where('vendor_id', $vendor->id)
             ->where('payment_status', 'paid')
             ->where('created_at', '>=', $startDate)
-            ->selectRaw("date(created_at) as date, SUM(total) as total, COUNT(*) as count")
+            ->where('created_at', '<=', $endDate)
+            ->selectRaw("{$dateExpr} as date, SUM(total) as total, COUNT(*) as count")
             ->groupBy('date')
             ->orderBy('date')
             ->get()
-            ->map(function ($item) {
-                return [
-                    'date' => $item->date,
-                    'total' => (float) $item->total,
-                    'count' => (int) $item->count,
-                ];
-            });
+            ->keyBy('date');
+
+        // Fill in missing dates with zero for continuous chart
+        $salesData = collect();
+        for ($d = $startDate->copy(); $d->lte($endDate); $d->addDay()) {
+            $dateStr = $d->format('Y-m-d');
+            $row = $rawSalesData->get($dateStr);
+            $salesData->push([
+                'date' => $dateStr,
+                'total' => (float) ($row->total ?? 0),
+                'count' => (int) ($row->count ?? 0),
+            ]);
+        }
 
         // Calculate statistics
         $totalRevenue = BuyerOrder::where('vendor_id', $vendor->id)
@@ -47,11 +61,12 @@ class VendorAnalyticsController extends Controller
             ->where('created_at', '>=', $startDate)
             ->sum('total');
 
-        $previousPeriodStart = Carbon::now()->subDays($dateRange * 2);
-        $previousPeriodEnd = $startDate;
+        $previousPeriodStart = Carbon::now()->subDays($dateRange * 2)->startOfDay();
+        $previousPeriodEnd = $startDate->copy()->subSecond();
         $previousRevenue = BuyerOrder::where('vendor_id', $vendor->id)
             ->where('payment_status', 'paid')
-            ->whereBetween('created_at', [$previousPeriodStart, $previousPeriodEnd])
+            ->where('created_at', '>=', $previousPeriodStart)
+            ->where('created_at', '<=', $previousPeriodEnd)
             ->sum('total');
 
         $revenueChange = $previousRevenue > 0 
@@ -65,7 +80,8 @@ class VendorAnalyticsController extends Controller
 
         $previousSales = BuyerOrder::where('vendor_id', $vendor->id)
             ->where('payment_status', 'paid')
-            ->whereBetween('created_at', [$previousPeriodStart, $previousPeriodEnd])
+            ->where('created_at', '>=', $previousPeriodStart)
+            ->where('created_at', '<=', $previousPeriodEnd)
             ->count();
 
         $salesChange = $previousSales > 0 
@@ -79,9 +95,12 @@ class VendorAnalyticsController extends Controller
             ? (($averageOrderValue - $previousAvgOrderValue) / $previousAvgOrderValue) * 100 
             : 0;
 
-        // Get recent sales
+        // Get recent sales (filtered by date range, paid only)
         $recentSales = BuyerOrder::where('vendor_id', $vendor->id)
-            ->with(['buyer', 'items.product'])
+            ->where('payment_status', 'paid')
+            ->where('created_at', '>=', $startDate)
+            ->where('created_at', '<=', $endDate)
+            ->with(['buyer', 'items'])
             ->latest()
             ->limit(10)
             ->get()
@@ -90,11 +109,11 @@ class VendorAnalyticsController extends Controller
                 return [
                     'id' => $order->id,
                     'order_number' => $order->order_number,
-                    'customerName' => $order->buyer->name ?? 'Guest',
+                    'customerName' => $order->getCustomerName() ?? 'Guest',
                     'productName' => $firstItem ? $firstItem->product_name : 'Multiple Products',
                     'amount' => (float) $order->total,
-                    'date' => $order->created_at->format('Y-m-d'),
-                    'status' => $order->status === 'completed' || $order->status === 'delivered' ? 'completed' : 
+                    'date' => $order->created_at->format('Y-m-d H:i'),
+                    'status' => in_array($order->status, ['completed', 'delivered']) ? 'completed' : 
                                ($order->status === 'cancelled' ? 'cancelled' : 'pending'),
                 ];
             });
@@ -129,7 +148,7 @@ class VendorAnalyticsController extends Controller
             ->join('buyer_orders', 'buyer_order_items.order_id', '=', 'buyer_orders.id')
             ->join('vendor_products', 'buyer_order_items.product_id', '=', 'vendor_products.id')
             ->leftJoin('vendor_product_categories', 'vendor_products.id', '=', 'vendor_product_categories.product_id')
-            ->leftJoin('vendor_categories', 'vendor_product_categories.category_id', '=', 'vendor_categories.id')
+            ->leftJoin('product_categories', 'vendor_product_categories.category_id', '=', 'product_categories.id')
             ->where('buyer_orders.vendor_id', $vendor->id)
             ->where('buyer_orders.payment_status', 'paid');
 
@@ -145,7 +164,7 @@ class VendorAnalyticsController extends Controller
                 'vendor_products.stock_quantity',
                 DB::raw('SUM(buyer_order_items.quantity) as units_sold'),
                 DB::raw('SUM(buyer_order_items.total_price) as revenue'),
-                DB::raw('MAX(vendor_categories.name) as category')
+                DB::raw('MAX(product_categories.name) as category')
             )
             ->groupBy('vendor_products.id', 'vendor_products.name', 'vendor_products.stock_quantity')
             ->orderBy('units_sold', 'desc')

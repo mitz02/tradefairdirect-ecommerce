@@ -63,11 +63,22 @@ class VendorReturnController extends Controller
         
         if ($validated['status'] === 'refunded' || $validated['status'] === 'approved') {
             $updateData['processed_at'] = now();
-            
-            // If refunded, update order payment status
-            if ($validated['status'] === 'refunded' && $vendorReturnRequest->buyerOrder) {
-                $vendorReturnRequest->buyerOrder->update([
-                    'payment_status' => 'refunded'
+
+            // If refunded, update order and credit buyer wallet
+            if ($validated['status'] === 'refunded' && $vendorReturnRequest->buyerOrder && $vendorReturnRequest->buyer_id) {
+                $vendorReturnRequest->buyerOrder->update(['payment_status' => 'refunded']);
+                $buyer = $vendorReturnRequest->buyer;
+                $currentBalance = (float) ($buyer->wallet_balance ?? 0);
+                $newBalance = $currentBalance + (float) $vendorReturnRequest->amount;
+                $buyer->update(['wallet_balance' => $newBalance]);
+                \App\Models\Buyer\BuyerWalletTransaction::create([
+                    'buyer_id' => $buyer->id,
+                    'order_id' => $vendorReturnRequest->buyer_order_id,
+                    'type' => 'refund',
+                    'amount' => $vendorReturnRequest->amount,
+                    'balance_after' => $newBalance,
+                    'description' => "Refund for return request #{$vendorReturnRequest->request_number}",
+                    'reference' => 'RET-' . $vendorReturnRequest->id,
                 ]);
             }
         }

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { router } from '@inertiajs/vue3'
 import VendorDashboardLayout from "@/components/layout/vendor/VendorDashboardLayout.vue"
 import Card from "@/components/ui/card.vue"
@@ -45,6 +45,10 @@ const props = defineProps({
 
 const selectedRange = ref(props.dateRange)
 
+watch(() => props.dateRange, (newVal) => {
+  selectedRange.value = newVal
+})
+
 const formatCurrency = (amount) => {
   return new Intl.NumberFormat('en-NG', {
     style: 'currency',
@@ -81,22 +85,22 @@ const handleRangeChange = (range) => {
     <div class="grid gap-4 md:grid-cols-2 md:gap-8 lg:grid-cols-3 mb-6">
       <StatCard
         title="Total Revenue"
-        :value="formatCurrency(stats.totalRevenue)"
-        :description="`${stats.revenueChange >= 0 ? '+' : ''}${stats.revenueChange.toFixed(1)}% from previous period`"
+        :value="formatCurrency(stats.totalRevenue ?? 0)"
+        :description="`${(stats.revenueChange ?? 0) >= 0 ? '+' : ''}${(stats.revenueChange ?? 0).toFixed(1)}% from previous period`"
         :icon="DollarSign"
         variant="jumia-orange"
       />
       <StatCard
         title="Total Sales"
-        :value="stats.totalSales.toLocaleString()"
-        :description="`${stats.salesChange >= 0 ? '+' : ''}${stats.salesChange.toFixed(1)}% from previous period`"
+        :value="(stats.totalSales ?? 0).toLocaleString()"
+        :description="`${(stats.salesChange ?? 0) >= 0 ? '+' : ''}${(stats.salesChange ?? 0).toFixed(1)}% from previous period`"
         :icon="ShoppingCart"
         variant="jumia-yellow"
       />
       <StatCard
         title="Avg. Order Value"
-        :value="formatCurrency(stats.averageOrderValue)"
-        :description="`${stats.avgOrderValueChange >= 0 ? '+' : ''}${stats.avgOrderValueChange.toFixed(1)}% from previous period`"
+        :value="formatCurrency(stats.averageOrderValue ?? 0)"
+        :description="`${(stats.avgOrderValueChange ?? 0) >= 0 ? '+' : ''}${(stats.avgOrderValueChange ?? 0).toFixed(1)}% from previous period`"
         :icon="TrendingUp"
         variant="blue"
       />
@@ -110,7 +114,8 @@ const handleRangeChange = (range) => {
           <CardDescription>Latest transactions in your store.</CardDescription>
         </CardHeader>
         <CardContent>
-          <RecentSalesTable :sales="recentSales" />
+          <RecentSalesTable v-if="recentSales.length > 0" :sales="recentSales" />
+          <p v-else class="text-center py-8 text-gray-500 dark:text-gray-400">No recent sales for the selected period.</p>
         </CardContent>
       </Card>
     </div>

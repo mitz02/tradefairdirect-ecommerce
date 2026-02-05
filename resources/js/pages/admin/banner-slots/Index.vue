@@ -1,6 +1,6 @@
 <script setup>
-import { ref } from 'vue'
-import { router, useForm } from '@inertiajs/vue3'
+import { ref, watch } from 'vue'
+import { router, useForm, usePage } from '@inertiajs/vue3'
 import AdminDashboardLayout from "@/components/layout/admin/AdminDashboardLayout.vue"
 import Card from "@/components/ui/card.vue"
 import CardContent from "@/components/ui/card-content.vue"
@@ -26,42 +26,64 @@ const props = defineProps({
   }
 })
 
+const page = usePage()
+
 const slotEdits = ref((props.slots || []).map(slot => ({
   ...slot,
   pricings: slot.pricings || []
 })))
 
-const newPricingForms = ref(
-  (props.slots || []).reduce((acc, slot) => {
-    acc[slot.id] = useForm({
-      duration_days: 7,
-      price: 0,
-      is_active: true,
-      display_order: 0,
-    })
-    return acc
-  }, {})
-)
+function ensurePricingForms(slots, existing = {}) {
+  const arr = slots || []
+  const acc = { ...existing }
+  for (const slot of arr) {
+    if (!acc[slot.id]) {
+      acc[slot.id] = useForm({
+        duration_days: 7,
+        price: 0,
+        is_active: true,
+        display_order: 0,
+      })
+    }
+  }
+  return acc
+}
+
+const newPricingForms = ref(ensurePricingForms(props.slots, {}))
+
+watch(() => props.slots, (slots) => {
+  const arr = slots || []
+  slotEdits.value = arr.map(slot => ({
+    ...slot,
+    pricings: slot.pricings || []
+  }))
+  newPricingForms.value = ensurePricingForms(arr, newPricingForms.value)
+}, { deep: true })
 
 const saveSlot = (slot) => {
   router.put(`/admin/banner-slots/${slot.id}`, {
     name: slot.name,
-    description: slot.description,
-    desktop_width_min: slot.desktop_width_min,
-    desktop_width_max: slot.desktop_width_max,
-    desktop_height_min: slot.desktop_height_min,
-    desktop_height_max: slot.desktop_height_max,
-    mobile_width_min: slot.mobile_width_min,
-    mobile_width_max: slot.mobile_width_max,
-    mobile_height_min: slot.mobile_height_min,
-    mobile_height_max: slot.mobile_height_max,
-    is_active: slot.is_active,
-    display_order: slot.display_order,
+    description: slot.description ?? '',
+    desktop_width_min: slot.desktop_width_min != null ? Number(slot.desktop_width_min) : null,
+    desktop_width_max: slot.desktop_width_max != null ? Number(slot.desktop_width_max) : null,
+    desktop_height_min: slot.desktop_height_min != null ? Number(slot.desktop_height_min) : null,
+    desktop_height_max: slot.desktop_height_max != null ? Number(slot.desktop_height_max) : null,
+    mobile_width_min: slot.mobile_width_min != null && slot.mobile_width_min !== '' ? Number(slot.mobile_width_min) : null,
+    mobile_width_max: slot.mobile_width_max != null && slot.mobile_width_max !== '' ? Number(slot.mobile_width_max) : null,
+    mobile_height_min: slot.mobile_height_min != null && slot.mobile_height_min !== '' ? Number(slot.mobile_height_min) : null,
+    mobile_height_max: slot.mobile_height_max != null && slot.mobile_height_max !== '' ? Number(slot.mobile_height_max) : null,
+    is_active: !!slot.is_active,
+    display_order: slot.display_order != null ? Number(slot.display_order) : 0,
   }, { preserveScroll: true })
 }
 
 const addPricing = (slotId) => {
   const form = newPricingForms.value[slotId]
+  if (!form) return
+  form.duration_days = Number(form.duration_days) || 7
+  form.price = Number(form.price) || 0
+  form.is_active = !!form.is_active
+  form.display_order = Number(form.display_order) ?? 0
   form.post(`/admin/banner-slots/${slotId}/pricing`, {
     preserveScroll: true,
     onSuccess: () => form.reset(),
@@ -70,10 +92,10 @@ const addPricing = (slotId) => {
 
 const updatePricing = (pricing) => {
   router.put(`/admin/banner-slot-pricings/${pricing.id}`, {
-    duration_days: pricing.duration_days,
-    price: pricing.price,
-    is_active: pricing.is_active,
-    display_order: pricing.display_order,
+    duration_days: Number(pricing.duration_days) || 1,
+    price: Number(pricing.price) || 0,
+    is_active: !!pricing.is_active,
+    display_order: Number(pricing.display_order) || 0,
   }, { preserveScroll: true })
 }
 
@@ -90,6 +112,14 @@ const removePricing = (pricingId) => {
         <h1 class="text-3xl font-bold text-gray-900 dark:text-white mb-2">Banner Slots & Pricing</h1>
         <p class="text-gray-600 dark:text-gray-400">Set pricing, durations, and dimensions for vendor banner placements.</p>
       </div>
+
+      <div v-if="page.props.flash?.success" class="rounded-lg border border-green-200 bg-green-50 dark:bg-green-900/20 dark:border-green-800 p-4 text-green-800 dark:text-green-200">
+        {{ page.props.flash.success }}
+      </div>
+      <div v-if="page.props.flash?.error || page.props.errors?.error" class="rounded-lg border border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800 p-4 text-red-800 dark:text-red-200">
+        {{ page.props.flash?.error || page.props.errors?.error }}
+      </div>
+
       <Card v-if="error || needsMigration" class="border-red-200 bg-red-50">
         <CardContent class="pt-6">
           <div class="flex items-start gap-4">
@@ -182,9 +212,10 @@ const removePricing = (pricingId) => {
                 <Input v-model="slot.display_order" type="number" />
               </div>
               <div class="flex items-center gap-2 pt-6">
-                <input :id="`slot-active-${slot.id}`" v-model="slot.is_active" type="checkbox" class="h-4 w-4" />
-                <Label :for="`slot-active-${slot.id}`">Active</Label>
+                <input :id="`slot-active-${slot.id}`" v-model="slot.is_active" type="checkbox" class="h-4 w-4 rounded border-gray-300" />
+                <Label :for="`slot-active-${slot.id}`">Slot enabled (visible to vendors)</Label>
               </div>
+              <p class="text-xs text-gray-500 -mt-2">When disabled, this slot is hidden from the vendor dashboard and cannot be used for new submissions.</p>
             </div>
 
             <Button @click="saveSlot(slot)">Save Slot</Button>
@@ -218,25 +249,32 @@ const removePricing = (pricingId) => {
 
             <div class="border-t pt-4 space-y-3">
               <h3 class="text-lg font-semibold">Add Pricing</h3>
+              <div v-if="newPricingForms[slot.id]?.errors && Object.keys(newPricingForms[slot.id].errors).length" class="rounded-lg border border-red-200 bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-700 dark:text-red-300">
+                <div v-for="(err, field) in newPricingForms[slot.id].errors" :key="field">
+                  {{ Array.isArray(err) ? err.join(', ') : err }}
+                </div>
+              </div>
               <div class="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
                 <div>
                   <Label>Duration (days)</Label>
-                  <Input v-model="newPricingForms[slot.id].duration_days" type="number" />
+                  <Input v-model="newPricingForms[slot.id].duration_days" type="number" min="1" />
                 </div>
                 <div>
                   <Label>Price</Label>
-                  <Input v-model="newPricingForms[slot.id].price" type="number" step="0.01" />
+                  <Input v-model="newPricingForms[slot.id].price" type="number" step="0.01" min="0" />
                 </div>
                 <div>
                   <Label>Display Order</Label>
-                  <Input v-model="newPricingForms[slot.id].display_order" type="number" />
+                  <Input v-model="newPricingForms[slot.id].display_order" type="number" min="0" />
                 </div>
                 <div class="flex items-center gap-2 pt-6">
                   <input :id="`pricing-active-new-${slot.id}`" v-model="newPricingForms[slot.id].is_active" type="checkbox" class="h-4 w-4" />
                   <Label :for="`pricing-active-new-${slot.id}`">Active</Label>
                 </div>
                 <div>
-                  <Button @click="addPricing(slot.id)">Add Pricing</Button>
+                  <Button @click="addPricing(slot.id)" :disabled="newPricingForms[slot.id]?.processing">
+                    {{ newPricingForms[slot.id]?.processing ? 'Adding…' : 'Add Pricing' }}
+                  </Button>
                 </div>
               </div>
             </div>

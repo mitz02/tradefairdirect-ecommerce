@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { router, useForm } from '@inertiajs/vue3'
 import VendorDashboardLayout from "@/components/layout/vendor/VendorDashboardLayout.vue"
 import Card from "@/components/ui/card.vue"
@@ -52,6 +52,10 @@ const props = defineProps({
     type: Number,
     default: 0
   },
+  minPayoutAmount: {
+    type: Number,
+    default: 10
+  },
   filters: {
     type: Object,
     default: () => ({})
@@ -73,14 +77,14 @@ const payoutForm = useForm({
 
 const isFormOpen = ref(false)
 
-const MIN_PAYOUT_AMOUNT = 10 // Minimum payout amount
+const MIN_PAYOUT_AMOUNT = computed(() => props.minPayoutAmount ?? 10)
 
 const handleRequestPayout = (e) => {
   e?.preventDefault()
   
   // Check if balance is available
   if (props.availableForPayout <= 0) {
-    toast.error(`Insufficient balance. Your available balance is ${formatCurrency(props.availableForPayout || 0)}. You need at least ${formatCurrency(MIN_PAYOUT_AMOUNT)} to request a payout.`)
+    toast.error(`Insufficient balance. Your available balance is ${formatCurrency(props.availableForPayout || 0)}. You need at least ${formatCurrency(MIN_PAYOUT_AMOUNT.value)} to request a payout.`)
     return
   }
   
@@ -92,8 +96,8 @@ const handleRequestPayout = (e) => {
   const requestedAmount = parseFloat(payoutForm.amount)
   
   // Check minimum payout amount
-  if (requestedAmount < MIN_PAYOUT_AMOUNT) {
-    toast.error(`Minimum payout amount is ${formatCurrency(MIN_PAYOUT_AMOUNT)}. Please enter at least ${formatCurrency(MIN_PAYOUT_AMOUNT)}.`)
+  if (requestedAmount < MIN_PAYOUT_AMOUNT.value) {
+    toast.error(`Minimum payout amount is ${formatCurrency(MIN_PAYOUT_AMOUNT.value)}. Please enter at least ${formatCurrency(MIN_PAYOUT_AMOUNT.value)}.`)
     return
   }
   
@@ -153,14 +157,14 @@ const handleRequestPayout = (e) => {
 const handleRequestPayoutClick = () => {
   // Always allow opening the modal, but show warnings if balance is low
   if (props.availableForPayout <= 0) {
-    toast.error(`Insufficient balance. Your available balance is ${formatCurrency(props.availableForPayout || 0)}. You need at least ${formatCurrency(MIN_PAYOUT_AMOUNT)} to request a payout.`)
+    toast.error(`Insufficient balance. Your available balance is ${formatCurrency(props.availableForPayout || 0)}. You need at least ${formatCurrency(MIN_PAYOUT_AMOUNT.value)} to request a payout.`)
     // Still open the modal so user can see the form and understand requirements
     isFormOpen.value = true
     return
   }
   
-  if (props.availableForPayout < MIN_PAYOUT_AMOUNT) {
-    toast.warning(`Your available balance (${formatCurrency(props.availableForPayout)}) is below the minimum payout amount of ${formatCurrency(MIN_PAYOUT_AMOUNT)}.`)
+  if (props.availableForPayout < MIN_PAYOUT_AMOUNT.value) {
+    toast.warning(`Your available balance (${formatCurrency(props.availableForPayout)}) is below the minimum payout amount of ${formatCurrency(MIN_PAYOUT_AMOUNT.value)}.`)
     // Still open the modal
     isFormOpen.value = true
     return
@@ -378,7 +382,7 @@ const getStatusBadgeClass = (status) => {
               type="number"
               v-model="payoutForm.amount"
               placeholder="e.g., 100.00"
-              :min="MIN_PAYOUT_AMOUNT"
+              :min="MIN_PAYOUT_AMOUNT.value"
               step="0.01"
               :max="availableForPayout"
               :class="{ 'border-red-500': payoutForm.errors.amount }"
@@ -386,7 +390,7 @@ const getStatusBadgeClass = (status) => {
             <p v-if="payoutForm.errors.amount" class="text-sm text-red-500">{{ payoutForm.errors.amount }}</p>
             <div class="space-y-1">
               <p class="text-xs text-gray-500 dark:text-gray-400">Available: {{ formatCurrency(availableForPayout || 0) }}</p>
-              <p class="text-xs text-orange-600 dark:text-orange-400 font-medium">Minimum payout: {{ formatCurrency(MIN_PAYOUT_AMOUNT) }}</p>
+              <p class="text-xs text-orange-600 dark:text-orange-400 font-medium">Minimum payout: {{ formatCurrency(MIN_PAYOUT_AMOUNT.value) }}</p>
             </div>
           </div>
           <div class="grid gap-2">

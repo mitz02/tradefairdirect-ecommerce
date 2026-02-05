@@ -7,7 +7,7 @@ import CardTitle from "@/components/ui/card-title.vue"
 import Button from "@/components/ui/button.vue"
 import { router } from '@inertiajs/vue3'
 import { toast } from 'vue-sonner'
-import { Package, ArrowLeft, CheckCircle, XCircle, DollarSign, Box, Tag, Layers, ShoppingBag, Image as ImageIcon, Ruler, Weight } from 'lucide-vue-next'
+import { Package, ArrowLeft, CheckCircle, XCircle, DollarSign, Box, Tag, Layers, ShoppingBag, Image as ImageIcon, Ruler, Weight, Star, Award } from 'lucide-vue-next'
 
 const props = defineProps({
   product: {
@@ -156,6 +156,14 @@ const formatAttributes = (attributes) => {
     .map(([key, value]) => `${key}: ${value}`)
     .join(', ')
 }
+
+const toggleFeatured = () => {
+  router.post(`/admin/products/${props.product.id}/toggle-featured`, {}, { preserveScroll: true })
+}
+
+const toggleTopProduct = () => {
+  router.post(`/admin/products/${props.product.id}/toggle-top`, {}, { preserveScroll: true })
+}
 </script>
 
 <template>
@@ -271,9 +279,26 @@ const formatAttributes = (attributes) => {
                   </div>
                   <div>
                     <p class="text-sm text-gray-500 dark:text-gray-400 mb-1">Featured</p>
-                    <span :class="['px-2 py-1 rounded-full text-xs font-medium', product.featured ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200']">
-                      {{ product.featured ? 'Yes' : 'No' }}
-                    </span>
+                    <div class="flex items-center gap-2">
+                      <span :class="['px-2 py-1 rounded-full text-xs font-medium', product.featured ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200']">
+                        {{ product.featured ? 'Yes' : 'No' }}
+                      </span>
+                      <Button @click="toggleFeatured" variant="outline" size="sm" :title="product.featured ? 'Unmark as Featured' : 'Mark as Featured'">
+                        <Star class="h-4 w-4" :class="{ 'fill-current text-purple-600': product.featured }" />
+                      </Button>
+                    </div>
+                  </div>
+                  <div>
+                    <p class="text-sm text-gray-500 dark:text-gray-400 mb-1">Top Product (Trending)</p>
+                    <div class="flex items-center gap-2">
+                      <span :class="['px-2 py-1 rounded-full text-xs font-medium', product.is_top_product ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200' : 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200']">
+                        {{ product.is_top_product ? 'Yes' : 'No' }}
+                      </span>
+                      <Button @click="toggleTopProduct" variant="outline" size="sm" :title="product.is_top_product ? 'Unmark as Top Product' : 'Mark as Top Product'">
+                        <Award class="h-4 w-4" :class="{ 'fill-current text-yellow-600': product.is_top_product }" />
+                      </Button>
+                    </div>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Top products appear in the Trending section on the homepage.</p>
                   </div>
                 </div>
 

@@ -12,7 +12,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('vendors', function (Blueprint $table) {
-            $table->enum('store_design', ['default', 'eco_fresh', 'classic_grid', 'featured_hero', 'masonry_magazine'])
+            $table->enum('store_design', ['default', 'eco_fresh', 'featured_hero'])
                 ->default('default')
                 ->after('store_logo');
             $table->string('accent_color', 7)->default('#F68B1E')->after('store_design');

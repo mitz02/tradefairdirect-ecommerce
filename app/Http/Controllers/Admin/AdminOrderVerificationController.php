@@ -63,18 +63,18 @@ class AdminOrderVerificationController extends Controller
         ]);
 
         if ($validated['status'] === 'verified') {
-            // Notify buyer that order is ready for logistics
+            // Notify buyer that order is verified
             \App\Models\Buyer\BuyerNotification::create([
                 'buyer_id' => $order->buyer_id,
                 'type' => 'order_verified',
                 'title' => 'Order Verified',
                 'message' => "Your order #{$order->order_number} has been verified and is ready for delivery.",
-                'action_url' => "/buyer/orders/{$order->id}/select-logistics",
+                'action_url' => "/buyer/orders/{$order->id}",
                 'is_read' => false,
             ]);
 
             return redirect()->route('admin.orders.verification.index')
-                ->with('success', 'Order verified successfully. Buyer can now select logistics.');
+                ->with('success', 'Order verified successfully.');
         } else {
             // Notify vendor that order was rejected
             \App\Models\VendorNotification::create([

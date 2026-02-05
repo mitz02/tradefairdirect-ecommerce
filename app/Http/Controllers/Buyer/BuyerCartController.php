@@ -88,11 +88,22 @@ class BuyerCartController extends Controller
         });
 
         $addresses = $buyer->buyerAddresses()->get();
+        $shippingSettings = \App\Models\ShippingSetting::get();
+        $selectedAddressId = session('selected_address_id');
+        if ($selectedAddressId) {
+            request()->session()->forget('selected_address_id');
+        }
+
+        $rawCartItems = $buyer->buyerCart()->with(['product'])->get();
+        $productsWithoutWeight = $this->getCartProductsWithoutWeight($rawCartItems);
 
         return Inertia::render('buyer/cart/Index', [
             'cartItems' => $cartItems->values(),
             'subtotal' => $subtotal,
             'addresses' => $addresses,
+            'tax_percentage' => (float) ($shippingSettings->tax_percentage ?? 7.5),
+            'selectedAddressId' => $selectedAddressId,
+            'productsWithoutWeight' => $productsWithoutWeight,
         ]);
     }
 
@@ -237,13 +248,111 @@ class BuyerCartController extends Controller
     }
 
     /**
-     * Calculate distance (simplified - use Google Maps API in production)
+     * Calculate shipping cost from delivery coordinates using Haversine distance + admin shipping rules.
+     * Uses total weight (quantity × product weight) per vendor and sums shipping for all vendor groups.
      */
-    private function calculateDistance($address): float
+    public function calculateShipping(Request $request)
     {
-        // TODO: Implement actual distance calculation using Google Maps API
-        // For now, return a default distance
-        return 10.0; // 10km default
+        $buyer = auth()->user();
+
+        $validated = $request->validate([
+            'latitude' => 'required|numeric|between:-90,90',
+            'longitude' => 'required|numeric|between:-180,180',
+        ]);
+
+        $cartItems = $buyer->buyerCart()
+            ->with(['product.vendor', 'product', 'variation'])
+            ->get();
+
+        if ($cartItems->isEmpty()) {
+            return response()->json(['success' => true, 'shipping_cost' => 0, 'distance_km' => 0, 'estimated_delivery_time' => null]);
+        }
+
+        $productsWithoutWeight = $this->getCartProductsWithoutWeight($cartItems);
+        if (!empty($productsWithoutWeight)) {
+            return response()->json([
+                'success' => false,
+                'error' => 'Shipping cannot be calculated. The following product(s) do not have a weight set: ' . implode(', ', $productsWithoutWeight) . '. Please ask the vendor to add weight to these products, or remove them from your cart.',
+            ], 422);
+        }
+
+        $lat = (float) $validated['latitude'];
+        $lng = (float) $validated['longitude'];
+        $service = new \App\Services\MapboxShippingService();
+
+        // Group by vendor and sum shipping (each vendor's order has its own shipping based on that vendor's items' weight)
+        $itemsByVendor = $cartItems->groupBy(fn ($item) => $item->product->vendor_id);
+        $totalShipping = 0.0;
+        $distanceKm = null;
+        $estimatedDeliveryTime = null;
+
+        foreach ($itemsByVendor as $vendorId => $items) {
+            $totalWeightKg = $this->getCartItemsTotalWeightKg($items);
+            $result = $service->calculateFromCoordinates($lat, $lng, $totalWeightKg);
+            if (!$result['success']) {
+                return response()->json([
+                    'success' => false,
+                    'error' => $result['error'] ?? 'Unable to calculate shipping',
+                    'outside_radius' => $result['outside_radius'] ?? false,
+                ], 422);
+            }
+            $totalShipping += $result['shipping_fee'];
+            $distanceKm = $result['distance_km'];
+            $estimatedDeliveryTime = $result['estimated_delivery_time'];
+        }
+
+        return response()->json([
+            'success' => true,
+            'shipping_cost' => round($totalShipping, 2),
+            'distance_km' => $distanceKm,
+            'estimated_delivery_time' => $estimatedDeliveryTime,
+        ]);
+    }
+
+    /**
+     * Get total weight in kg from a collection of cart items (product weight × quantity).
+     */
+    private function getCartItemsTotalWeightKg($items): float
+    {
+        $totalKg = 0.0;
+        foreach ($items as $item) {
+            $product = $item->product;
+            if (!$product || !$product->weight) {
+                continue;
+            }
+            $weightKg = $this->convertWeightToKg((float) $product->weight, $product->weight_unit ?? 'kg');
+            $totalKg += $weightKg * $item->quantity;
+        }
+        return round($totalKg, 2);
+    }
+
+    private function convertWeightToKg(float $weight, string $unit): float
+    {
+        return match (strtolower($unit)) {
+            'kg' => $weight,
+            'g' => $weight / 1000,
+            default => $weight,
+        };
+    }
+
+    /**
+     * Get product names that have no weight set (for shipping validation).
+     *
+     * @return array<string>
+     */
+    private function getCartProductsWithoutWeight($cartItems): array
+    {
+        $names = [];
+        foreach ($cartItems as $item) {
+            $product = $item->product ?? null;
+            if (!$product) {
+                continue;
+            }
+            if (!is_numeric($product->weight) || (float) $product->weight < 0) {
+                $names[] = $product->name;
+            }
+        }
+        return array_unique($names);
     }
 
     /**
@@ -263,8 +372,11 @@ class BuyerCartController extends Controller
             $weightKg = $product->weight / 1000; // Treating ml/l as grams
         }
         
-        // Base fee per kg: 50 NGN per kg
-        $baseFeePerKg = 50;
+        // Get shipping cost per kg from admin settings
+        $shippingSettings = \App\Models\AdminSetting::getValue('admin_settings_tax_shipping', [
+            'shipping_cost_per_kg' => 500, // Default: ₦500 per kg
+        ]);
+        $baseFeePerKg = $shippingSettings['shipping_cost_per_kg'] ?? 500;
         
         // Distance multiplier: 10 NGN per km
         $distanceMultiplier = 10;
@@ -344,10 +456,15 @@ class BuyerCartController extends Controller
             return redirect()->route('buyer.payment.initialize', $params);
         }
 
-        $cartItems = $buyer->buyerCart()->with(['product.vendor', 'variation'])->get();
+        $cartItems = $buyer->buyerCart()->with(['product.vendor', 'product', 'variation'])->get();
 
         if ($cartItems->isEmpty()) {
             return back()->withErrors(['cart' => 'Your cart is empty.']);
+        }
+
+        $productsWithoutWeight = $this->getCartProductsWithoutWeight($cartItems);
+        if (!empty($productsWithoutWeight)) {
+            return back()->withErrors(['cart' => 'Shipping cannot be calculated. The following product(s) do not have a weight set: ' . implode(', ', $productsWithoutWeight) . '. Please ask the vendor to add weight to these products, or remove them from your cart.']);
         }
 
         // Group items by vendor (vendor_id in products table points to users table)
@@ -403,49 +520,39 @@ class BuyerCartController extends Controller
                 }
             }
 
-            $tax = ($subtotal - $couponDiscount) * 0.075; // 7.5% tax on discounted amount
+            $shippingSettings = \App\Models\ShippingSetting::get();
+            $taxRate = (float) ($shippingSettings->tax_percentage ?? 7.5) / 100;
+            $tax = ($subtotal - $couponDiscount) * $taxRate;
             
-            // Calculate delivery fee based on weight/size and distance
+            // Calculate shipping: Haversine distance + total weight (quantity × product weight)
             $shippingCost = 0;
-            if ($address) {
-                // Calculate distance (simplified - use Google Maps API in production)
-                $distanceKm = $this->calculateDistance($address);
-                
-                // Calculate delivery fee for items in this order
-                $deliveryFeeService = app(\App\Services\DeliveryFeeService::class);
-                $totalFee = 0;
-                
-                foreach ($items as $cartItem) {
-                    $product = $cartItem->product;
-                    if (!$product) {
-                        continue;
-                    }
-                    
-                    $itemFee = 0;
-                    
-                    // Calculate based on delivery_calculation_method
-                    switch ($product->delivery_calculation_method ?? 'weight') {
-                        case 'weight':
-                            $itemFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                            break;
-                        case 'dimension':
-                            $itemFee = $this->calculateFeeByDimension($product, $cartItem->quantity, $distanceKm);
-                            break;
-                        case 'both':
-                            $weightFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                            $dimensionFee = $this->calculateFeeByDimension($product, $cartItem->quantity, $distanceKm);
-                            $itemFee = max($weightFee, $dimensionFee); // Use the higher fee
-                            break;
-                        default:
-                            $itemFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                    }
-                    
-                    $totalFee += $itemFee;
+            $distanceKm = null;
+            $estimatedDeliveryTime = null;
+            $deliveryLat = $address->latitude ?? null;
+            $deliveryLng = $address->longitude ?? null;
+            $totalWeightKg = $this->getCartItemsTotalWeightKg($items);
+
+            if ($address && $deliveryLat !== null && $deliveryLng !== null) {
+                $mapboxService = new \App\Services\MapboxShippingService();
+                $result = $mapboxService->calculateFromCoordinates((float) $deliveryLat, (float) $deliveryLng, $totalWeightKg);
+                if ($result['success']) {
+                    $shippingCost = $result['shipping_fee'];
+                    $distanceKm = $result['distance_km'];
+                    $estimatedDeliveryTime = $result['estimated_delivery_time'];
+                } else {
+                    return back()->withErrors(['shipping' => $result['error'] ?? 'Delivery address is outside our service area.']);
                 }
-                
-                $shippingCost = $totalFee;
+            } elseif ($address) {
+                // Fallback when address has no coordinates: use default distance
+                $distanceKm = 10.0;
+                $mapboxService = new \App\Services\MapboxShippingService();
+                $feeResult = $mapboxService->calculateShippingFee($distanceKm, $totalWeightKg);
+                if ($feeResult['success']) {
+                    $shippingCost = $feeResult['shipping_fee'];
+                    $estimatedDeliveryTime = $feeResult['estimated_delivery_time'] ?? null;
+                }
             }
-            
+
             $total = ($subtotal - $couponDiscount) + $tax + $shippingCost;
 
             // Generate order number
@@ -463,11 +570,15 @@ class BuyerCartController extends Controller
                     'email' => $address->email,
                     'address_line_1' => $address->address_line_1,
                     'address_line_2' => $address->address_line_2,
+                    'closest_bus_stop' => $address->closest_bus_stop,
                     'city' => $address->city,
                     'state' => $address->state,
-                    'postal_code' => $address->postal_code,
                     'country' => $address->country,
                 ],
+                'delivery_lat' => $deliveryLat,
+                'delivery_lng' => $deliveryLng,
+                'distance_km' => $distanceKm,
+                'estimated_delivery_time' => $estimatedDeliveryTime,
                 'subtotal' => $subtotal,
                 'tax' => $tax,
                 'shipping_cost' => $shippingCost,
@@ -517,12 +628,12 @@ class BuyerCartController extends Controller
             'buyer_id' => $buyer->id,
             'type' => 'order_created',
             'title' => 'Order Placed',
-            'message' => 'Your order has been placed successfully. Please select a logistics agent.',
-            'action_url' => '/buyer/orders/' . $orders[0]->id . '/select-logistics',
+            'message' => 'Your order has been placed successfully.',
+            'action_url' => '/buyer/orders/' . $orders[0]->id,
         ]);
 
-        // Redirect to logistics selection
-        return redirect()->route('buyer.logistics.select', $orders[0]->id)
-            ->with('success', 'Order placed successfully! Please select a logistics agent.');
+        // Redirect to order details
+        return redirect()->route('buyer.orders.show', $orders[0]->id)
+            ->with('success', 'Order placed successfully!');
     }
 }

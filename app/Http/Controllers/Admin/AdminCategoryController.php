@@ -192,10 +192,129 @@ class AdminCategoryController extends Controller
             abort(403, 'Only super admin and admin can view categories.');
         }
 
-        $category->load(['parent', 'children', 'createdBy', 'products']);
+        $category->load(['parent', 'children', 'createdBy', 'products.product.vendor']);
+
+        $productsInCategory = $category->products->map(function ($vp) {
+            $p = $vp->product;
+            return [
+                'id' => $vp->id,
+                'product_id' => $p->id,
+                'product_name' => $p->name,
+                'product_slug' => $p->slug,
+                'vendor_name' => $p->vendor->store_name ?? 'N/A',
+            ];
+        })->values()->toArray();
 
         return Inertia::render('admin/categories/Show', [
             'category' => $category,
+            'productsInCategory' => $productsInCategory,
+        ]);
+    }
+
+    /**
+     * Add products to category (general settings)
+     */
+    public function addProducts(Request $request, ProductCategory $category)
+    {
+        $admin = auth('admin')->user();
+        if (!in_array($admin->role, ['super_admin', 'admin'])) {
+            abort(403, 'Only super admin and admin can manage category products.');
+        }
+
+        $validated = $request->validate([
+            'product_ids' => 'required|array',
+            'product_ids.*' => 'required|integer|exists:vendor_products,id',
+        ]);
+
+        $added = 0;
+        foreach ($validated['product_ids'] as $productId) {
+            $product = \App\Models\VendorProduct::with('vendor')->find($productId);
+            if (!$product || !$product->vendor) {
+                continue;
+            }
+            $exists = \App\Models\VendorProductCategory::where('category_id', $category->id)
+                ->where('product_id', $productId)
+                ->exists();
+            if (!$exists) {
+                \App\Models\VendorProductCategory::create([
+                    'vendor_id' => $product->vendor->id,
+                    'product_id' => $product->id,
+                    'category_id' => $category->id,
+                ]);
+                $added++;
+            }
+        }
+
+        return redirect()->route('admin.categories.show', $category)
+            ->with('success', "{$added} product(s) added to category.");
+    }
+
+    /**
+     * Remove a product from category
+     */
+    public function removeProduct(ProductCategory $category, int $productId)
+    {
+        $admin = auth('admin')->user();
+        if (!in_array($admin->role, ['super_admin', 'admin'])) {
+            abort(403, 'Only super admin and admin can manage category products.');
+        }
+
+        \App\Models\VendorProductCategory::where('category_id', $category->id)
+            ->where('product_id', $productId)
+            ->delete();
+
+        return redirect()->route('admin.categories.show', $category)
+            ->with('success', 'Product removed from category.');
+    }
+
+    /**
+     * Show form to add products to category
+     */
+    public function addProductsForm(Request $request, ProductCategory $category): Response
+    {
+        $admin = auth('admin')->user();
+        if (!in_array($admin->role, ['super_admin', 'admin'])) {
+            abort(403, 'Only super admin and admin can manage category products.');
+        }
+
+        $inCategory = \App\Models\VendorProductCategory::where('category_id', $category->id)
+            ->pluck('product_id')
+            ->toArray();
+
+        $query = \App\Models\VendorProduct::with('vendor')
+            ->where('approval_status', 'approved')
+            ->whereNotIn('id', $inCategory);
+
+        if ($request->filled('search')) {
+            $q = $request->search;
+            $query->where(function ($qry) use ($q) {
+                $qry->where('name', 'like', '%' . $q . '%')
+                    ->orWhere('sku', 'like', '%' . $q . '%')
+                    ->orWhereHas('vendor', fn ($v) => $v->where('store_name', 'like', '%' . $q . '%'));
+            });
+        }
+
+        $products = $query->orderBy('name')->paginate(20)->withQueryString();
+
+        $availableProducts = $products->getCollection()->map(fn ($p) => [
+            'id' => $p->id,
+            'name' => $p->name,
+            'sku' => $p->sku,
+            'vendor_name' => $p->vendor->store_name ?? 'N/A',
+        ])->values()->toArray();
+
+        return Inertia::render('admin/categories/AddProducts', [
+            'category' => $category,
+            'availableProducts' => [
+                'data' => $availableProducts,
+                'current_page' => $products->currentPage(),
+                'last_page' => $products->lastPage(),
+                'per_page' => $products->perPage(),
+                'total' => $products->total(),
+                'from' => $products->firstItem(),
+                'to' => $products->lastItem(),
+            ],
+            'filters' => $request->only(['search']),
         ]);
     }
 

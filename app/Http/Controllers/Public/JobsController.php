@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Public;
 
 use App\Http\Controllers\Controller;
+use App\Models\SponsoredProduct;
 use App\Models\VendorJob;
+use App\Models\VendorProduct;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -228,6 +230,47 @@ class JobsController extends Controller
             $cartCount = is_array($guestCart) ? count($guestCart) : 0;
         }
 
+        // Sponsored products (active, approved) for jobs page – same structure as homepage
+        $sponsoredProducts = collect([]);
+        try {
+            $sponsoredRecords = SponsoredProduct::currentlyActive()
+                ->orderBy('position')
+                ->orderBy('created_at', 'desc')
+                ->with(['product.vendor'])
+                ->limit(12)
+                ->get();
+            foreach ($sponsoredRecords as $sp) {
+                $product = $sp->product;
+                if (!$product || $product->approval_status !== 'approved' || !in_array($product->status, ['active', 'published'])) {
+                    continue;
+                }
+                $firstImage = $product->getFirstImageUrl();
+                if ($firstImage && !str_starts_with($firstImage, 'http') && !str_starts_with($firstImage, '/')) {
+                    $firstImage = '/storage/' . $firstImage;
+                }
+                $price = (float) ($product->sale_price ?? $product->price ?? 0);
+                $priceDisplay = '₦' . number_format($price, 0);
+                $sponsoredProducts->push([
+                    'id' => $product->id,
+                    'sponsored_id' => $sp->id,
+                    'name' => $product->name,
+                    'slug' => $product->slug,
+                    'price_display' => $priceDisplay,
+                    'price_min' => $price,
+                    'price_max' => $price,
+                    'image' => $firstImage ?: '/placeholder-product.jpg',
+                    'images' => $product->images ?? [],
+                    'vendor' => [
+                        'id' => $product->vendor->id ?? null,
+                        'store_name' => $product->vendor->store_name ?? 'N/A',
+                    ],
+                    'is_sponsored' => true,
+                ]);
+            }
+        } catch (\Throwable $e) {
+            $sponsoredProducts = collect([]);
+        }
+
         // Get categories for header
         $categories = \App\Models\ProductCategory::where('is_active', true)
             ->whereNull('parent_id')
@@ -364,6 +407,7 @@ class JobsController extends Controller
             'searchType' => 'jobs',
             'searchPlaceholder' => 'Search jobs by title, department, or company...',
             'searchRoute' => '/jobs',
+            'sponsoredProducts' => $sponsoredProducts,
         ]);
     }
 

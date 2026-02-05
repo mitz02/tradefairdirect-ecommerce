@@ -143,19 +143,21 @@ class VendorEarningController extends Controller
         $availableForPayout = max(0, $availableBalance - $pendingTotal);
 
         // Format payout requests data for frontend
-        $requests->getCollection()->transform(function ($request) {
+        $requests->getCollection()->transform(function ($req) {
             return [
-                'id' => $request->id,
-                'reference_number' => $request->reference_number ?? 'PAY-' . $request->id,
-                'amount' => (float) $request->amount,
-                'payment_method' => $request->payment_method ?? 'bank_transfer',
-                'status' => $request->status ?? 'pending',
-                'requested_at' => $request->requested_at?->toISOString() ?? $request->created_at?->toISOString(),
-                'processed_at' => $request->processed_at?->toISOString(),
-                'created_at' => $request->created_at?->toISOString(),
-                'admin' => $request->admin ? [
-                    'id' => $request->admin->id,
-                    'name' => $request->admin->name ?? 'Admin',
+                'id' => $req->id,
+                'reference_number' => $req->reference_number ?? 'PAY-' . $req->id,
+                'amount' => (float) $req->amount,
+                'payment_method' => $req->payment_method ?? 'bank_transfer',
+                'status' => $req->status ?? 'pending',
+                'requested_at' => $req->requested_at?->toISOString() ?? $req->created_at?->toISOString(),
+                'processed_at' => $req->processed_at?->toISOString(),
+                'created_at' => $req->created_at?->toISOString(),
+                'notes' => $req->notes ?? null,
+                'rejection_reason' => $req->rejection_reason ?? null,
+                'admin' => $req->admin ? [
+                    'id' => $req->admin->id,
+                    'name' => $req->admin->name ?? 'Admin',
                 ] : null,
             ];
         });
@@ -165,6 +167,7 @@ class VendorEarningController extends Controller
             'availableBalance' => $availableBalance,
             'availableForPayout' => $availableForPayout,
             'pendingTotal' => $pendingTotal,
+            'minPayoutAmount' => config('vendor.payout.min_payout_amount', 10),
             'filters' => $request->only(['status']),
         ]);
     }
@@ -218,6 +221,8 @@ class VendorEarningController extends Controller
                 'requested_at' => $request->requested_at?->toISOString() ?? $request->created_at?->toISOString(),
                 'processed_at' => $request->processed_at?->toISOString(),
                 'created_at' => $request->created_at?->toISOString(),
+                'notes' => $request->notes ?? null,
+                'rejection_reason' => $request->rejection_reason ?? null,
                 'admin' => $request->admin ? [
                     'id' => $request->admin->id,
                     'name' => $request->admin->name ?? 'Admin',
@@ -272,7 +277,6 @@ class VendorEarningController extends Controller
         }
 
         $payoutRequest = $vendor->payoutRequests()->create([
-            'vendor_id' => $vendor->id,
             'reference_number' => 'PAY-' . strtoupper(uniqid()),
             'amount' => $validated['amount'],
             'payment_method' => $validated['payment_method'],
@@ -326,8 +330,32 @@ class VendorEarningController extends Controller
         
         $invoices = $query->paginate(15);
 
+        // Summary stats from database
+        $totalInvoicesAmount = (float) $vendor->invoices()
+            ->where('status', '!=', 'cancelled')
+            ->sum('total');
+        $invoicesCount = $vendor->invoices()->count();
+
+        // Format invoice data for frontend
+        $invoices->getCollection()->transform(function ($invoice) {
+            return [
+                'id' => $invoice->id,
+                'invoice_number' => $invoice->invoice_number ?? 'N/A',
+                'type' => $invoice->type ?? 'earnings',
+                'invoice_date' => $invoice->invoice_date?->toISOString(),
+                'due_date' => $invoice->due_date?->toISOString(),
+                'subtotal' => (float) ($invoice->subtotal ?? 0),
+                'tax' => (float) ($invoice->tax ?? 0),
+                'total' => (float) ($invoice->total ?? 0),
+                'status' => $invoice->status ?? 'draft',
+                'items' => $invoice->items ?? [],
+            ];
+        });
+
         return Inertia::render('vendor/earnings/InvoicesStatements', [
             'invoices' => $invoices,
+            'totalInvoicesAmount' => $totalInvoicesAmount,
+            'invoicesCount' => $invoicesCount,
             'filters' => $request->only(['type', 'status', 'date_from', 'date_to']),
         ]);
     }
@@ -349,6 +377,7 @@ class VendorEarningController extends Controller
         
         // Get earnings for the period
         $earnings = $vendor->earnings()
+            ->with('buyerOrder')
             ->whereBetween('created_at', [$validated['date_from'], $validated['date_to']])
             ->where('status', 'paid')
             ->get();

@@ -32,12 +32,14 @@ const props = defineProps({
 })
 
 const showFundModal = ref(false)
-const isProcessing = ref(false)
 
 const form = useForm({
   amount: '',
-  payment_method: 'paystack',
+  payment_method: 'flutterwave',
+  email: '',
+  proof_of_payment: null,
 })
+const proofFileInput = ref(null)
 
 const formatCurrency = (amount) => {
   return new Intl.NumberFormat('en-NG', {
@@ -72,38 +74,49 @@ onMounted(() => {
   }
 })
 
-const fundWallet = async () => {
-  if (!form.amount || form.amount < 100) {
+const handleProofFileSelect = (event) => {
+  const file = event.target.files[0]
+  if (file) {
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('File size must be less than 5MB')
+      return
+    }
+    form.proof_of_payment = file
+  }
+}
+
+const fundWallet = () => {
+  if (!form.amount || parseFloat(form.amount) < 100) {
+    toast.error('Minimum funding amount is ₦100')
     return
   }
 
-  isProcessing.value = true
-
-  try {
-    const response = await window.axios.post('/buyer/wallet/fund', {
-      amount: parseFloat(form.amount),
-      payment_method: form.payment_method,
-    })
-
-    if (response.data.success) {
-      // Redirect to payment gateway
-      if (response.data.authorization_url) {
-        // Paystack
-        window.location.href = response.data.authorization_url
-      } else if (response.data.url) {
-        // Stripe
-        window.location.href = response.data.url
-      }
-    } else {
-      alert(response.data.message || 'Failed to initialize payment. Please try again.')
-      isProcessing.value = false
+  if (form.payment_method === 'offline') {
+    if (!form.proof_of_payment) {
+      toast.error('Please upload proof of payment')
+      return
     }
-  } catch (error) {
-    console.error('Payment error:', error)
-    const errorMessage = error.response?.data?.message || error.message || 'An error occurred. Please try again.'
-    alert(errorMessage)
-    isProcessing.value = false
+    if (!form.email) {
+      toast.error('Please enter your email')
+      return
+    }
   }
+
+  form.post('/buyer/wallet/fund', {
+    forceFormData: true,
+    preserveScroll: true,
+    onSuccess: () => {
+      showFundModal.value = false
+      if (form.payment_method === 'offline') {
+        toast.success('Offline funding request submitted! We will verify and credit your wallet soon.')
+        router.reload()
+      }
+    },
+    onError: (errors) => {
+      const msg = errors.amount?.[0] || errors.payment_method?.[0] || errors.proof_of_payment?.[0] || errors.email?.[0] || errors.payment?.[0] || 'Failed to process wallet funding. Please try again.'
+      toast.error(msg)
+    }
+  })
 }
 </script>
 
@@ -129,7 +142,7 @@ const fundWallet = async () => {
               <p class="text-4xl font-bold mb-4">{{ formatCurrency(wallet_balance) }}</p>
               <Button
                 class="w-full bg-white text-[#F68B1E] hover:bg-gray-100"
-                @click="showFundModal = true"
+                @click="() => { form.reset(); form.payment_method = 'flutterwave'; showFundModal = true }"
               >
                 <Plus class="h-4 w-4 mr-2" />
                 Fund Wallet
@@ -236,41 +249,80 @@ const fundWallet = async () => {
               </div>
               <div>
                 <Label for="payment_method">Payment Method</Label>
-                <div class="grid grid-cols-2 gap-3 mt-2">
-                  <button
-                    type="button"
-                    @click="form.payment_method = 'paystack'"
-                    :class="[
-                      'p-4 border-2 rounded-lg transition-all text-left',
-                      form.payment_method === 'paystack'
-                        ? 'border-[#F68B1E] bg-[#F68B1E]/10'
-                        : 'border-gray-200 dark:border-gray-700 hover:border-gray-300'
-                    ]"
-                  >
-                    <div class="font-semibold text-gray-900 dark:text-white mb-1">Paystack</div>
-                    <div class="text-xs text-gray-500 dark:text-gray-400">Card, Bank Transfer, USSD</div>
-                  </button>
-                  <button
-                    type="button"
-                    @click="form.payment_method = 'stripe'"
-                    :class="[
-                      'p-4 border-2 rounded-lg transition-all text-left',
-                      form.payment_method === 'stripe'
-                        ? 'border-[#F68B1E] bg-[#F68B1E]/10'
-                        : 'border-gray-200 dark:border-gray-700 hover:border-gray-300'
-                    ]"
-                  >
-                    <div class="font-semibold text-gray-900 dark:text-white mb-1">Stripe</div>
-                    <div class="text-xs text-gray-500 dark:text-gray-400">International Cards</div>
-                  </button>
+                <div class="space-y-2 mt-2">
+                  <label class="flex items-center space-x-2 p-3 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800" :class="form.payment_method === 'flutterwave' ? 'border-[#F68B1E] bg-[#F68B1E]/10' : 'border-gray-200 dark:border-gray-700'">
+                    <input type="radio" v-model="form.payment_method" value="flutterwave" class="text-[#F68B1E] focus:ring-[#F68B1E]" />
+                    <div class="flex-1">
+                      <div class="font-semibold text-gray-900 dark:text-white">Card / Bank Transfer (Flutterwave)</div>
+                      <div class="text-xs text-gray-500 dark:text-gray-400">Pay with card or bank transfer via Flutterwave</div>
+                    </div>
+                  </label>
+                  <label class="flex items-center space-x-2 p-3 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800" :class="form.payment_method === 'paystack' ? 'border-[#F68B1E] bg-[#F68B1E]/10' : 'border-gray-200 dark:border-gray-700'">
+                    <input type="radio" v-model="form.payment_method" value="paystack" class="text-[#F68B1E] focus:ring-[#F68B1E]" />
+                    <div class="flex-1">
+                      <div class="font-semibold text-gray-900 dark:text-white">Paystack</div>
+                      <div class="text-xs text-gray-500 dark:text-gray-400">Card, Bank Transfer, USSD</div>
+                    </div>
+                  </label>
+                  <label class="flex items-center space-x-2 p-3 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800" :class="form.payment_method === 'stripe' ? 'border-[#F68B1E] bg-[#F68B1E]/10' : 'border-gray-200 dark:border-gray-700'">
+                    <input type="radio" v-model="form.payment_method" value="stripe" class="text-[#F68B1E] focus:ring-[#F68B1E]" />
+                    <div class="flex-1">
+                      <div class="font-semibold text-gray-900 dark:text-white">Stripe</div>
+                      <div class="text-xs text-gray-500 dark:text-gray-400">International Cards</div>
+                    </div>
+                  </label>
+                  <label class="flex items-center space-x-2 p-3 border rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800" :class="form.payment_method === 'offline' ? 'border-[#F68B1E] bg-[#F68B1E]/10' : 'border-gray-200 dark:border-gray-700'">
+                    <input type="radio" v-model="form.payment_method" value="offline" class="text-[#F68B1E] focus:ring-[#F68B1E]" />
+                    <div class="flex-1">
+                      <div class="font-semibold text-gray-900 dark:text-white">Offline Payment</div>
+                      <div class="text-xs text-gray-500 dark:text-gray-400">Bank transfer - Send proof of payment</div>
+                    </div>
+                  </label>
                 </div>
-                <input type="hidden" v-model="form.payment_method" />
                 <p v-if="form.errors.payment_method" class="text-sm text-red-500 mt-1">{{ form.errors.payment_method }}</p>
               </div>
+
+              <!-- Offline Payment Details -->
+              <div v-if="form.payment_method === 'offline'" class="space-y-4 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
+                <div>
+                  <Label>Your Email *</Label>
+                  <Input
+                    type="email"
+                    v-model="form.email"
+                    placeholder="your.email@example.com"
+                    class="mt-2"
+                  />
+                  <p v-if="form.errors.email" class="text-sm text-red-500 mt-1">{{ form.errors.email }}</p>
+                </div>
+                <div>
+                  <Label>Proof of Payment *</Label>
+                  <div class="mt-2">
+                    <input
+                      ref="proofFileInput"
+                      type="file"
+                      @change="handleProofFileSelect"
+                      accept="image/*,.pdf"
+                      class="hidden"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      @click="proofFileInput?.click()"
+                      class="w-full"
+                    >
+                      {{ form.proof_of_payment ? form.proof_of_payment.name : 'Upload Proof of Payment' }}
+                    </Button>
+                  </div>
+                  <p v-if="form.errors.proof_of_payment" class="text-sm text-red-500 mt-1">{{ form.errors.proof_of_payment }}</p>
+                </div>
+                <p class="text-xs text-gray-600 dark:text-gray-400">
+                  <strong>Note:</strong> After making the bank transfer, upload your proof of payment. We will verify and credit your wallet within 24 hours.
+                </p>
+              </div>
               <div class="flex gap-2 justify-end">
-                <Button type="button" variant="outline" @click="showFundModal = false" :disabled="isProcessing">Cancel</Button>
-                <Button type="submit" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90" :disabled="isProcessing">
-                  {{ isProcessing ? 'Processing...' : 'Continue to Payment' }}
+                <Button type="button" variant="outline" @click="showFundModal = false" :disabled="form.processing">Cancel</Button>
+                <Button type="submit" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90" :disabled="form.processing">
+                  {{ form.processing ? 'Processing...' : form.payment_method === 'offline' ? 'Submit Request' : 'Proceed to Payment' }}
                 </Button>
               </div>
             </form>

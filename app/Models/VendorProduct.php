@@ -106,6 +106,26 @@ class VendorProduct extends Model
         return $this->hasMany(ProductPromotion::class, 'product_id');
     }
 
+    public function sponsoredProducts(): HasMany
+    {
+        return $this->hasMany(SponsoredProduct::class, 'product_id');
+    }
+
+    public function activeSponsored(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(SponsoredProduct::class, 'product_id')
+            ->where('is_active', true)
+            ->where('start_date', '<=', now())
+            ->where('end_date', '>=', now())
+            ->where(function ($q) {
+                $q->where('approval_status', 'approved')
+                    ->orWhereNull('approval_status')
+                    ->orWhere(function ($q2) {
+                        $q2->whereNotNull('created_by')->whereNull('vendor_id');
+                    });
+            });
+    }
+
     public function activePromotion()
     {
         return $this->hasOne(ProductPromotion::class, 'product_id')
@@ -151,6 +171,41 @@ class VendorProduct extends Model
     public function approvedBy(): BelongsTo
     {
         return $this->belongsTo(Admin::class, 'approved_by');
+    }
+
+    /**
+     * Get full URL for the first product image. Handles string path, array with url/path, or full URL.
+     */
+    public function getFirstImageUrl(): ?string
+    {
+        $images = $this->images;
+        if (!$images) {
+            return null;
+        }
+        if (is_string($images)) {
+            $images = @json_decode($images, true) ?: [];
+        }
+        if (!is_array($images) || count($images) === 0) {
+            return null;
+        }
+        $first = $images[0];
+        $path = null;
+        if (is_string($first)) {
+            $path = $first;
+        } elseif (is_array($first)) {
+            $path = $first['url'] ?? $first['path'] ?? $first['src'] ?? ($first[0] ?? null);
+        }
+        if ($path === null || $path === '') {
+            return null;
+        }
+        if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://')) {
+            return $path;
+        }
+        $path = ltrim($path, '/');
+        if (str_starts_with($path, 'storage/')) {
+            return asset($path);
+        }
+        return asset('storage/' . $path);
     }
 
     /**

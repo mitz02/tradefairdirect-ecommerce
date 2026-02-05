@@ -19,7 +19,7 @@ class BuyerRatingController extends Controller
         $buyer = auth()->user();
         
         $ratings = $buyer->buyerRatings()
-            ->with(['order', 'vendor.user', 'logisticsProvider'])
+            ->with(['order', 'vendor.user'])
             ->latest()
             ->paginate(15);
 
@@ -38,8 +38,7 @@ class BuyerRatingController extends Controller
         $validated = $request->validate([
             'order_id' => 'required|exists:buyer_orders,id',
             'vendor_id' => 'nullable|exists:vendors,id',
-            'logistics_provider_id' => 'nullable|exists:users,id',
-            'rating_type' => 'required|in:vendor,logistics,product',
+            'rating_type' => 'required|in:vendor',
             'rating' => 'required|integer|min:1|max:5',
             'review' => 'nullable|string|max:2000',
             'media' => 'nullable|array',
@@ -65,8 +64,7 @@ class BuyerRatingController extends Controller
             'buyer_id' => $buyer->id,
             'order_id' => $order->id,
             'vendor_id' => $validated['vendor_id'] ?? $order->vendor_id,
-            'logistics_provider_id' => $validated['logistics_provider_id'] ?? $order->logistics_provider_id,
-            'rating_type' => $validated['rating_type'],
+            'rating_type' => 'vendor',
             'rating' => $validated['rating'],
             'review' => $validated['review'] ?? null,
             'media' => $mediaUrls,

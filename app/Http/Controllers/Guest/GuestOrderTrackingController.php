@@ -121,9 +121,9 @@ class GuestOrderTrackingController extends Controller
     {
         $statuses = [
             'pending' => ['label' => 'Order Placed', 'timestamp' => $order->created_at, 'completed' => true],
-            'processing' => ['label' => 'Processing', 'timestamp' => null, 'completed' => in_array($order->status, ['processing', 'picked', 'in_transit', 'delivered', 'completed'])],
-            'picked' => ['label' => 'Picked Up', 'timestamp' => null, 'completed' => in_array($order->status, ['picked', 'in_transit', 'delivered', 'completed'])],
-            'in_transit' => ['label' => 'In Transit', 'timestamp' => null, 'completed' => in_array($order->status, ['in_transit', 'delivered', 'completed'])],
+            'processing' => ['label' => 'Processing', 'timestamp' => null, 'completed' => in_array($order->status, ['processing', 'picked', 'shipped', 'delivered', 'completed'])],
+            'picked' => ['label' => 'Picked Up', 'timestamp' => null, 'completed' => in_array($order->status, ['picked', 'shipped', 'delivered', 'completed'])],
+            'shipped' => ['label' => 'Shipped', 'timestamp' => null, 'completed' => in_array($order->status, ['shipped', 'delivered', 'completed'])],
             'delivered' => ['label' => 'Delivered', 'timestamp' => $order->delivered_at, 'completed' => in_array($order->status, ['delivered', 'completed'])],
             'completed' => ['label' => 'Completed', 'timestamp' => null, 'completed' => $order->status === 'completed'],
         ];

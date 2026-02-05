@@ -55,7 +55,7 @@ class CreditVendors extends Command
                 // Create earning record for tracking
                 try {
                     \App\Models\VendorEarning::create([
-                        'vendor_id' => $vendor->id,
+                        'vendor_id' => $vendor->user_id,
                         'type' => 'adjustment', // Use 'adjustment' type for admin credits
                         'amount' => $amount,
                         'status' => 'paid',

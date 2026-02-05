@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class BuyerOrder extends Model
 {
@@ -24,6 +25,10 @@ class BuyerOrder extends Model
         'logistics_provider_id',
         'order_number',
         'shipping_address',
+        'delivery_lat',
+        'delivery_lng',
+        'distance_km',
+        'estimated_delivery_time',
         'billing_address',
         'subtotal',
         'tax',
@@ -51,6 +56,9 @@ class BuyerOrder extends Model
     protected $casts = [
         'shipping_address' => 'array',
         'billing_address' => 'array',
+        'delivery_lat' => 'decimal:8',
+        'delivery_lng' => 'decimal:8',
+        'distance_km' => 'decimal:2',
         'subtotal' => 'decimal:2',
         'tax' => 'decimal:2',
         'shipping_cost' => 'decimal:2',
@@ -98,6 +106,16 @@ class BuyerOrder extends Model
         return $this->hasMany(BuyerDispute::class, 'order_id');
     }
 
+    public function returnRequests(): HasMany
+    {
+        return $this->hasMany(\App\Models\VendorReturnRequest::class, 'buyer_order_id');
+    }
+
+    public function vendorOrder(): HasOne
+    {
+        return $this->hasOne(\App\Models\VendorOrder::class, 'buyer_order_id');
+    }
+
     public function walletTransactions(): HasMany
     {
         return $this->hasMany(BuyerWalletTransaction::class, 'order_id');
@@ -106,6 +124,11 @@ class BuyerOrder extends Model
     public function coupon(): BelongsTo
     {
         return $this->belongsTo(\App\Models\VendorCoupon::class, 'coupon_id');
+    }
+
+    public function invoice(): HasOne
+    {
+        return $this->hasOne(BuyerOrderInvoice::class, 'order_id');
     }
 
     /**

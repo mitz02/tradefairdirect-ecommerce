@@ -1,7 +1,13 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { Link } from '@inertiajs/vue3'
+import { Link, router, usePage } from '@inertiajs/vue3'
 import { ShoppingCart, Eye, Heart, Star, Search, Menu, X, ChevronLeft, ChevronRight, Grid3x3 } from 'lucide-vue-next'
+import StorefrontPagination from '@/components/storefront/StorefrontPagination.vue'
+import StorefrontBottomNav from '@/components/storefront/StorefrontBottomNav.vue'
+
+const productUrl = (slug) => `/products/${slug}`
+
+const page = usePage()
 
 const props = defineProps({
   products: {
@@ -23,8 +29,26 @@ const props = defineProps({
   stats: {
     type: Object,
     default: () => ({})
+  },
+  storefrontCategories: {
+    type: Array,
+    default: () => []
+  },
+  sidebarCategories: {
+    type: Array,
+    default: () => []
+  },
+  cartCount: {
+    type: Number,
+    default: 0
+  },
+  cartUrl: {
+    type: String,
+    default: '/guest/cart'
   }
 })
+
+const emit = defineEmits(['quick-view', 'add-to-cart', 'toggle-wishlist', 'cart-click'])
 
 // Get theme settings from vendor or use defaults
 const getDefaultHero = () => ({
@@ -100,7 +124,6 @@ const getDefaultFooter = () => ({
   hours: 'Mon - Sat: 9:00 AM - 8:00 PM',
 })
 
-const getDefaultCustomSections = () => []
 
 // Use theme settings from vendor or defaults
 const themeSettings = computed(() => {
@@ -123,7 +146,6 @@ const themeSettings = computed(() => {
     hero: getDefaultHero(),
     promotional_banners: getDefaultPromoBanners(),
     sections: getDefaultSections(),
-    custom_sections: getDefaultCustomSections(),
     footer: getDefaultFooter(),
   }
 })
@@ -141,6 +163,20 @@ const getThemeImage = (image, fallback = null) => {
 const heroData = computed(() => themeSettings.value.hero || getDefaultHero())
 const heroImageSrc = computed(() => getThemeImage(heroData.value.image, getDefaultHero().image))
 const themeColors = computed(() => themeSettings.value.colors || getDefaultColors())
+const headerBackground = computed(() => {
+  const h = themeSettings.value?.header
+  return (h && typeof h.background === 'string' && h.background) || themeColors.value.background || '#FFFFFF'
+})
+const baseUrl = computed(() => {
+  const b = import.meta?.env?.BASE_URL || '/'
+  return b.endsWith('/') ? b : `${b}/`
+})
+const siteLogoSrc = computed(() => `${baseUrl.value}images/logo2.png`)
+const mobileLogoSrc = computed(() => {
+  const logo = props.vendor?.store_logo
+  if (logo && typeof logo === 'string') return logo.startsWith('http') || logo.startsWith('/') ? logo : `/${logo}`
+  return siteLogoSrc.value
+})
 const themeStyle = computed(() => ({
   '--theme-primary': themeColors.value.primary,
   '--theme-secondary': themeColors.value.secondary,
@@ -167,21 +203,106 @@ const promoBannersData = computed(() => {
   }))
 })
 const sectionsData = computed(() => themeSettings.value.sections || getDefaultSections())
-const customSectionsData = computed(() => themeSettings.value.custom_sections || getDefaultCustomSections())
 const footerData = computed(() => themeSettings.value.footer || getDefaultFooter())
+const customSections = computed(() => {
+  const list = props.sections?.custom_sections
+  return Array.isArray(list)
+    ? list.map((section) => ({
+      ...section,
+      card_style: (section?.card_style || 'classic').toLowerCase(),
+    }))
+    : []
+})
+const customSectionsWithProducts = computed(() =>
+  customSections.value.filter(section => Array.isArray(section.products) && section.products.length > 0)
+)
+// Note: Backend already filters by active status, but we keep this for safety
 
-const emit = defineEmits(['quick-view', 'add-to-cart', 'toggle-wishlist', 'cart-click'])
+const productsPerPage = computed(() =>
+  Math.max(4, Math.min(48, Number(props.sections?.products_per_page) || 12))
+)
+const allProductsPage = ref(1)
+const customSectionPages = ref({})
+
+const allProductsList = computed(() =>
+  props.sections?.all_products_section?.products ?? props.products ?? []
+)
+const allProductsPaginated = computed(() => {
+  const per = productsPerPage.value
+  const page = allProductsPage.value
+  const list = allProductsList.value
+  return list.slice((page - 1) * per, page * per)
+})
+const allProductsLastPage = computed(() =>
+  Math.max(1, Math.ceil(allProductsList.value.length / productsPerPage.value))
+)
+function setCustomSectionPage(idx, page) {
+  customSectionPages.value = { ...customSectionPages.value, [idx]: page }
+}
+function setAllProductsPage(p) {
+  allProductsPage.value = p
+}
+function paginatedCustomProducts(section, index) {
+  const list = section?.products || []
+  const per = productsPerPage.value
+  const page = customSectionPages.value[index] ?? 1
+  return list.slice((page - 1) * per, page * per)
+}
+function customSectionLastPage(section) {
+  const list = section?.products || []
+  return Math.max(1, Math.ceil(list.length / productsPerPage.value))
+}
+function customSectionCurrentPage(index) {
+  return customSectionPages.value[index] ?? 1
+}
 
 const mobileMenuOpen = ref(false)
 const categorySidebarOpen = ref(false)
-const currentProductSlide = ref(0)
+const showAllCategoriesModal = ref(false)
 
-// Pagination state for each section
-const featuredPage = ref(0)
-const bestsellersPage = ref(0)
-const newArrivalsPage = ref(0)
-const topRatedPage = ref(0)
-const itemsPerPage = 8
+// Vendor search
+const searchQuery = ref('')
+const searchSuggestions = ref([])
+const showSuggestions = ref(false)
+const isSearching = ref(false)
+let searchDebounceTimer = null
+
+const handleSearchInput = (e) => {
+  const query = e.target.value
+  searchQuery.value = query
+  showSuggestions.value = false
+  if (query.length < 2) {
+    searchSuggestions.value = []
+    return
+  }
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = setTimeout(async () => {
+    isSearching.value = true
+    try {
+      const res = await fetch(`/store/${props.vendor.store_slug}/autocomplete?q=${encodeURIComponent(query)}`)
+      if (res.ok) {
+        const data = await res.json()
+        searchSuggestions.value = data || []
+        showSuggestions.value = (data && data.length) > 0
+      }
+    } catch (err) {
+      console.error('Search error:', err)
+    } finally {
+      isSearching.value = false
+    }
+  }, 300)
+}
+
+const handleSearchSubmit = () => {
+  if (searchQuery.value.trim()) {
+    router.get(`/store/${props.vendor.store_slug}`, { search: searchQuery.value.trim() }, { preserveState: true, preserveScroll: false })
+    showSuggestions.value = false
+  }
+}
+
+const handleSearchBlur = () => {
+  setTimeout(() => { showSuggestions.value = false }, 200)
+}
 
 const formatCurrency = (amount) => {
   return new Intl.NumberFormat('en-NG', {
@@ -208,25 +329,46 @@ const getStockStatus = (product) => {
   return (product.stock_quantity || 0) > 0 ? 'in_stock' : 'out_of_stock'
 }
 
-// Get default categories
-const getDefaultCategories = () => [
-  { name: 'Fashion Collection', icon: 'bi-bag', hasSub: true, active: false },
-  { name: 'Electronics Item', icon: 'bi-tv', hasSub: true, active: true },
-  { name: 'Home Applicance', icon: 'bi-house', hasSub: true, active: false },
-  { name: 'Kitchen Item', icon: 'bi-egg-fried', hasSub: true, active: false },
-  { name: 'Furniture', icon: 'bi-chair', hasSub: true, active: false },
-  { name: 'Food', icon: 'bi-basket', hasSub: true, active: false },
-  { name: 'Gadgets', icon: 'bi-watch', hasSub: true, active: false },
-  { name: 'Toys and Games', icon: 'bi-controller', hasSub: true, active: false },
-  { name: 'Health & beauty', icon: 'bi-gem', hasSub: true, active: false },
-]
+// Sidebar categories: includes "All Products" section and all custom sections from backend
+const displaySidebarCategories = computed(() => {
+  const categories = []
+  
+  // Get sidebar categories from props (backend already includes "All Products" and active sections)
+  const sidebarCats = props.sidebarCategories || []
+  
+  sidebarCats.forEach((cat) => {
+    // Ensure icon is properly formatted - backend already includes 'bi-' prefix
+    let icon = cat.icon || 'bi-bag'
+    // Make sure it has 'bi-' prefix
+    if (!icon.startsWith('bi-')) {
+      icon = `bi-${icon}`
+    }
+    
+    categories.push({
+      name: cat.name || 'Category',
+      icon: icon,
+      link: cat.link || `${storefrontUrl.value}/category/${cat.slug || 'category'}`,
+      active: false,
+      hasSub: false,
+      id: cat.id || `cat-${categories.length}`,
+      slug: cat.slug || 'category'
+    })
+  })
+  
+  return categories
+})
 
-// Use categories from theme settings or defaults
-const categories = computed(() => {
-  if (themeSettings.value.sidebar_categories && Array.isArray(themeSettings.value.sidebar_categories)) {
-    return themeSettings.value.sidebar_categories
-  }
-  return getDefaultCategories()
+// Limit sidebar to 10 categories, rest go to modal
+const sidebarCategoriesLimited = computed(() => {
+  return displaySidebarCategories.value.slice(0, 10)
+})
+
+const remainingCategories = computed(() => {
+  return displaySidebarCategories.value.slice(10)
+})
+
+const hasMoreCategories = computed(() => {
+  return displaySidebarCategories.value.length > 10
 })
 
 // Promotional banners - will be computed from theme settings
@@ -236,137 +378,128 @@ const getAllProducts = computed(() => {
   return props.products || []
 })
 
-const getSectionProducts = (sectionName, defaultSort = null) => {
-  const sectionProducts = themeSettings.value.section_products?.[sectionName]
-  
-  let products = getAllProducts.value
-  
-  // Filter by selected product IDs if available
-  if (sectionProducts && Array.isArray(sectionProducts) && sectionProducts.length > 0) {
-    const sectionIds = new Set(sectionProducts.map(id => String(id)))
-    products = products.filter(p => sectionIds.has(String(p.id)))
-  }
-  
-  // Apply default sorting if provided
-  if (defaultSort) {
-    products = defaultSort(products)
-  }
-  
-  return products
-}
-
 const getProductHref = (product) => {
   return product?.slug ? `/products/${product.slug}` : '/products'
 }
 
-const getCustomSectionProducts = (section) => {
-  const sectionProducts = section?.products || []
-  let products = getAllProducts.value
-
-  if (sectionProducts && Array.isArray(sectionProducts) && sectionProducts.length > 0) {
-    const sectionIds = new Set(sectionProducts.map(id => String(id)))
-    products = products.filter(p => sectionIds.has(String(p.id)))
-  }
-
-  return products
+const getSectionCardStyle = (section) => {
+  const style = section?.card_style
+  return ['classic', 'overlay', 'minimal'].includes(style) ? style : 'classic'
 }
 
-// Featured products
-const allFeaturedProducts = computed(() => getSectionProducts('featured'))
-const featuredProducts = computed(() => {
-  const start = featuredPage.value * itemsPerPage
-  return allFeaturedProducts.value.slice(start, start + itemsPerPage)
+// Account: dashboard by role, or buyer login with redirect back to this storefront
+const storefrontUrl = computed(() => {
+  const slug = props.vendor?.store_slug
+  return slug ? `/store/${slug}` : '/'
 })
-const hasMoreFeatured = computed(() => (featuredPage.value + 1) * itemsPerPage < allFeaturedProducts.value.length)
 
-// Bestseller products
-const allBestsellerProducts = computed(() => getSectionProducts('bestsellers'))
-const bestsellerProducts = computed(() => {
-  const start = bestsellersPage.value * itemsPerPage
-  return allBestsellerProducts.value.slice(start, start + itemsPerPage)
+const accountUrl = computed(() => {
+  const auth = page.props?.auth
+  const admin = page.props?.admin
+  if (admin?.user) return '/admin/dashboard'
+  if (auth?.vendor) return '/vendor/dashboard'
+  if (auth?.buyer) return '/buyer/dashboard'
+  if (auth?.logistics) return '/logistics/dashboard'
+  const redirect = encodeURIComponent(window.location.origin + storefrontUrl.value)
+  return `/buyer/login?redirect=${redirect}`
 })
-const hasMoreBestsellers = computed(() => (bestsellersPage.value + 1) * itemsPerPage < allBestsellerProducts.value.length)
 
-// New Arrivals products
-const allNewArrivalProducts = computed(() => getSectionProducts('new_arrivals', (products) => [...products].sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))))
-const newArrivalProducts = computed(() => {
-  const start = newArrivalsPage.value * itemsPerPage
-  return allNewArrivalProducts.value.slice(start, start + itemsPerPage)
+const isAuthenticated = computed(() => {
+  const auth = page.props?.auth
+  return !!(auth?.buyer || auth?.vendor || auth?.admin || auth?.logistics)
 })
-const hasMoreNewArrivals = computed(() => (newArrivalsPage.value + 1) * itemsPerPage < allNewArrivalProducts.value.length)
 
-// Top Rated products
-const allTopRatedProducts = computed(() => getSectionProducts('top_rated', (products) => [...products].sort((a, b) => (b.average_rating || 0) - (a.average_rating || 0))))
-const topRatedProducts = computed(() => {
-  const start = topRatedPage.value * itemsPerPage
-  return allTopRatedProducts.value.slice(start, start + itemsPerPage)
+const logoutRoute = computed(() => {
+  const auth = page.props?.auth
+  const admin = page.props?.admin
+  if (admin?.user) return '/admin/logout'
+  if (auth?.vendor) return '/vendor/logout'
+  if (auth?.buyer) return '/buyer/logout'
+  if (auth?.logistics) return '/logistics/logout'
+  return '/buyer/logout'
 })
-const hasMoreTopRated = computed(() => (topRatedPage.value + 1) * itemsPerPage < allTopRatedProducts.value.length)
 
-const nextProductSlide = () => {
-  if (currentProductSlide.value < Math.ceil(featuredProducts.value.length / 4) - 1) {
-    currentProductSlide.value++
-  }
+const loginUrl = computed(() => {
+  const redirect = encodeURIComponent(window.location.origin + window.location.pathname)
+  return `/buyer/login?redirect=${redirect}`
+})
+
+const registerUrl = computed(() => {
+  const redirect = encodeURIComponent(window.location.origin + window.location.pathname)
+  return `/buyer/register?redirect=${redirect}`
+})
+
+const handleLogout = () => {
+  router.post(logoutRoute.value)
 }
 
-const prevProductSlide = () => {
-  if (currentProductSlide.value > 0) {
-    currentProductSlide.value--
-  }
-}
+const favoriteCount = computed(() => page.props?.favoriteCount ?? 0)
 
-// Pagination functions for sections
-const nextFeatured = () => {
-  if (hasMoreFeatured.value) {
-    featuredPage.value++
-  }
-}
-
-const nextBestsellers = () => {
-  if (hasMoreBestsellers.value) {
-    bestsellersPage.value++
-  }
-}
-
-const nextNewArrivals = () => {
-  if (hasMoreNewArrivals.value) {
-    newArrivalsPage.value++
-  }
-}
-
-const nextTopRated = () => {
-  if (hasMoreTopRated.value) {
-    topRatedPage.value++
-  }
-}
 </script>
 
 <template>
   <div class="featured-hero-theme bg-white" :style="themeStyle">
     <!-- Header -->
-    <header class="bg-white border-b border-gray-200 sticky top-0 z-50 shadow-sm">
+    <header class="border-b border-gray-200 z-50 shadow-sm" :style="{ backgroundColor: headerBackground }">
       <div class="container mx-auto px-4 max-w-7xl">
         <!-- Top Header Bar -->
         <div class="flex items-center justify-between py-3 gap-4">
-          <!-- Logo -->
-          <div class="flex items-center gap-2">
-            <span class="text-2xl font-bold text-gray-900">{{ vendor.store_name || 'minago' }}</span>
+          <!-- Logo: mobile = store/site logo, desktop = store name -->
+          <div class="flex items-center gap-2 min-w-0">
+            <Link :href="storefrontUrl" class="md:hidden flex-shrink-0" aria-label="Store home">
+              <img
+                :src="mobileLogoSrc"
+                alt="Store logo"
+                class="h-9 w-auto object-contain"
+                onerror="this.src='/images/logo2.png'; this.onerror=null;"
+              />
+            </Link>
+            <Link :href="storefrontUrl" class="hidden md:inline-block text-2xl font-bold text-gray-900 truncate">{{ vendor.store_name || 'Store' }}</Link>
           </div>
 
-          <!-- Search Bar - Center -->
-          <div class="hidden md:flex items-center gap-0 flex-1 max-w-2xl mx-8">
-            <select class="px-4 py-2.5 border border-gray-300 rounded-l-lg text-sm bg-gray-50 font-medium text-gray-700 focus:outline-none focus:border-blue-500">
-              <option>All Categories</option>
-            </select>
-            <div class="flex-1 relative">
-              <input
-                type="text"
-                placeholder="Search for Products"
-                class="w-full px-4 py-2.5 border border-gray-300 border-l-0 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              />
-              <button class="absolute right-2 top-1/2 -translate-y-1/2 bg-blue-600 text-white px-4 py-2.5 rounded-r-lg hover:bg-blue-700 transition-colors">
-                <Search class="w-4 h-4" />
-              </button>
+          <!-- Search Bar - Center (Vendor search) -->
+          <div class="hidden md:flex items-center gap-0 flex-1 max-w-2xl mx-8 relative">
+            <input
+              type="text"
+              v-model="searchQuery"
+              @input="handleSearchInput"
+              @blur="handleSearchBlur"
+              @keydown.enter="handleSearchSubmit"
+              :placeholder="`Search in ${vendor.store_name || 'store'}...`"
+              class="flex-1 w-full pl-4 pr-12 py-2.5 border border-gray-300 rounded-l-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            />
+            <button
+              type="button"
+              @click="handleSearchSubmit"
+              class="absolute right-0 top-0 bottom-0 bg-blue-600 text-white px-4 py-2.5 rounded-r-lg hover:bg-blue-700 transition-colors flex items-center justify-center"
+            >
+              <Search class="w-4 h-4" />
+            </button>
+            <!-- Search suggestions -->
+            <div
+              v-if="showSuggestions && searchSuggestions.length > 0"
+              class="absolute top-full left-0 right-0 mt-1 bg-white rounded-xl shadow-xl border border-gray-200 z-50 max-h-80 overflow-y-auto"
+            >
+              <div
+                v-for="s in searchSuggestions"
+                :key="s.id"
+                class="flex items-center gap-3 p-3 hover:bg-gray-50 border-b border-gray-100 last:border-b-0"
+              >
+                <Link :href="productUrl(s.slug)" class="flex items-center gap-3 flex-1 min-w-0">
+                  <img :src="s.image" :alt="s.name" class="w-12 h-12 object-cover rounded-lg border border-gray-200" />
+                  <div class="flex-1 min-w-0">
+                    <h4 class="font-semibold text-gray-900 text-sm truncate">{{ s.name }}</h4>
+                    <p class="text-sm font-bold text-blue-600">{{ formatCurrency(s.price) }}</p>
+                  </div>
+                </Link>
+                <button
+                  type="button"
+                  @click.stop="emit('add-to-cart', s); showSuggestions = false"
+                  class="flex-shrink-0 p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                >
+                  <ShoppingCart class="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -374,27 +507,54 @@ const nextTopRated = () => {
           <div class="flex items-center gap-3">
             <Link
               href="/buyer/favorites"
-              class="relative p-2 hover:bg-gray-100 rounded-lg transition-colors"
+              class="hidden md:flex relative p-2 hover:bg-gray-100 rounded-lg transition-colors"
             >
               <Heart class="w-5 h-5 text-gray-700" />
             </Link>
-            <button class="relative p-2 hover:bg-gray-100 rounded-lg transition-colors">
+            <button type="button" class="hidden md:flex relative p-2 hover:bg-gray-100 rounded-lg transition-colors">
               <Grid3x3 class="w-5 h-5 text-gray-700" />
             </button>
-            <button
-              type="button"
-              class="relative p-2 hover:bg-gray-100 rounded-lg transition-colors"
-              @click="$emit('cart-click')"
+            <!-- Cart - Hidden on mobile (moved to bottom nav) -->
+            <Link
+              :href="cartUrl"
+              class="hidden md:flex relative p-2 hover:bg-gray-100 rounded-lg transition-colors"
+              title="Cart"
             >
               <ShoppingCart class="w-5 h-5 text-gray-700" />
-              <span class="absolute top-0 right-0 w-4 h-4 bg-red-500 text-white text-xs rounded-full flex items-center justify-center">0</span>
-            </button>
-            <button class="px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-lg transition-colors">
-              Account
-            </button>
-            <button class="px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-lg transition-colors">
-              $20.00
-            </button>
+              <span class="absolute top-0 right-0 min-w-[1.25rem] h-5 px-1 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center">{{ cartCount }}</span>
+            </Link>
+            <!-- Account/Login/Logout - Hidden on mobile (moved to bottom nav) -->
+            <div class="hidden md:flex items-center gap-2">
+              <template v-if="isAuthenticated">
+                <Link
+                  :href="accountUrl"
+                  class="px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-lg transition-colors"
+                >
+                  Account
+                </Link>
+                <button
+                  @click="handleLogout"
+                  class="px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                >
+                  Logout
+                </button>
+              </template>
+              <template v-else>
+                <Link
+                  :href="loginUrl"
+                  class="px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 rounded-lg transition-colors"
+                >
+                  Login
+                </Link>
+                <Link
+                  :href="registerUrl"
+                  class="px-3 py-2 text-sm font-medium text-white rounded-lg transition-colors"
+                  :style="{ backgroundColor: themeColors.primary || '#2563EB' }"
+                >
+                  Register
+                </Link>
+              </template>
+            </div>
             <button @click="mobileMenuOpen = !mobileMenuOpen" class="lg:hidden p-2">
               <Menu v-if="!mobileMenuOpen" class="w-6 h-6" />
               <X v-else class="w-6 h-6" />
@@ -403,7 +563,7 @@ const nextTopRated = () => {
         </div>
 
         <!-- Navigation Bar -->
-        <div class="hidden lg:flex items-center justify-between py-3 border-t border-gray-200 bg-gray-50">
+        <div class="hidden lg:flex items-center justify-between py-3 border-t border-gray-200" :style="{ backgroundColor: headerBackground }">
           <button 
             @click="categorySidebarOpen = !categorySidebarOpen"
             class="flex items-center gap-2 px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors"
@@ -421,19 +581,47 @@ const nextTopRated = () => {
 
         <!-- Mobile Search -->
         <div class="md:hidden pb-3">
-          <div class="flex items-center gap-0">
-            <select class="px-3 py-2 border border-gray-300 rounded-l-lg text-sm bg-gray-50">
-              <option>All Categories</option>
-            </select>
-            <div class="flex-1 relative">
-              <input
-                type="text"
-                placeholder="Search for Products"
-                class="w-full px-3 py-2 border border-gray-300 border-l-0 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              <button class="absolute right-2 top-1/2 -translate-y-1/2 bg-blue-600 text-white px-3 py-2 rounded-r-lg">
-                <Search class="w-4 h-4" />
-              </button>
+          <div class="flex items-center gap-0 relative">
+            <input
+              type="text"
+              v-model="searchQuery"
+              @input="handleSearchInput"
+              @blur="handleSearchBlur"
+              @keydown.enter="handleSearchSubmit"
+              :placeholder="`Search in ${vendor.store_name || 'store'}...`"
+              class="flex-1 w-full pl-3 pr-10 py-2 border border-gray-300 rounded-l-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <button
+              type="button"
+              @click="handleSearchSubmit"
+              class="absolute right-0 top-0 bottom-0 bg-blue-600 text-white px-3 py-2 rounded-r-lg flex items-center justify-center"
+            >
+              <Search class="w-4 h-4" />
+            </button>
+            <div
+              v-if="showSuggestions && searchSuggestions.length > 0"
+              class="absolute top-full left-0 right-0 mt-1 bg-white rounded-xl shadow-xl border border-gray-200 z-50 max-h-64 overflow-y-auto"
+            >
+              <div
+                v-for="s in searchSuggestions"
+                :key="s.id"
+                class="flex items-center gap-3 p-3 hover:bg-gray-50 border-b border-gray-100 last:border-b-0"
+              >
+                <Link :href="productUrl(s.slug)" class="flex items-center gap-3 flex-1 min-w-0">
+                  <img :src="s.image" :alt="s.name" class="w-12 h-12 object-cover rounded-lg border border-gray-200" />
+                  <div class="flex-1 min-w-0">
+                    <h4 class="font-semibold text-gray-900 text-sm truncate">{{ s.name }}</h4>
+                    <p class="text-sm font-bold text-blue-600">{{ formatCurrency(s.price) }}</p>
+                  </div>
+                </Link>
+                <button
+                  type="button"
+                  @click.stop="emit('add-to-cart', s); showSuggestions = false"
+                  class="flex-shrink-0 p-2 bg-blue-600 text-white rounded-lg"
+                >
+                  <ShoppingCart class="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -452,31 +640,52 @@ const nextTopRated = () => {
           style="position: sticky; top: 100px;"
         >
           <div class="bg-white border border-gray-200 rounded-lg shadow-sm">
+            <div class="p-3 border-b border-gray-200">
+              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-700 mb-2">Categories</h3>
+            </div>
             <nav class="p-2">
-              <Link
-                v-for="(category, index) in categories"
-                :key="`category-${index}`"
-                href="#"
-                :class="[
-                  'flex items-center justify-between p-3 rounded-lg mb-1 transition-colors',
-                  category.active 
-                    ? 'bg-blue-50 text-blue-600 font-medium' 
-                    : 'text-gray-700 hover:bg-gray-50'
-                ]"
-              >
-                <div class="flex items-center gap-3">
-                  <i :class="`bi ${category.icon || 'bi-bag'} text-lg`"></i>
-                  <span>{{ category.name || 'Category' }}</span>
-                </div>
-                <i v-if="category.hasSub" class="bi bi-chevron-right text-gray-400"></i>
-              </Link>
-              <Link
-                href="#"
-                class="flex items-center justify-center gap-2 p-3 rounded-lg mt-2 text-blue-600 font-semibold hover:bg-blue-50 transition-colors"
-              >
-                <span>View All Categories</span>
-                <span class="text-xl">+</span>
-              </Link>
+              <div v-if="displaySidebarCategories.length === 0" class="p-4 text-center text-gray-500 text-sm">
+                No categories available
+              </div>
+              <template v-else>
+                <Link
+                  v-for="(category, index) in sidebarCategoriesLimited"
+                  :key="`category-${category.id || index}`"
+                  :href="category.link"
+                  :class="[
+                    'flex items-center justify-between p-3 rounded-lg mb-1 transition-all duration-200',
+                    category.active 
+                      ? 'bg-blue-50 text-blue-600 font-medium shadow-sm' 
+                      : 'text-gray-700 hover:bg-gray-50 hover:text-blue-600'
+                  ]"
+                >
+                  <div class="flex items-center gap-3 flex-1 min-w-0">
+                    <i 
+                      :class="category.icon || 'bi-bag'" 
+                      class="text-lg flex-shrink-0" 
+                      style="min-width: 20px; width: 20px; text-align: center;"
+                    ></i>
+                    <span class="font-medium truncate">{{ category.name || 'Category' }}</span>
+                  </div>
+                  <i v-if="category.hasSub" class="bi bi-chevron-right text-gray-400 text-sm flex-shrink-0 ml-2"></i>
+                </Link>
+                <button
+                  v-if="hasMoreCategories"
+                  @click="showAllCategoriesModal = true"
+                  class="flex items-center justify-center gap-2 p-3 rounded-lg mt-2 text-blue-600 font-semibold hover:bg-blue-50 transition-colors border-t border-gray-200 pt-3 w-full"
+                >
+                  <i class="bi bi-grid-3x3 text-lg"></i>
+                  <span>View All Categories ({{ displaySidebarCategories.length }})</span>
+                </button>
+                <Link
+                  v-else
+                  :href="storefrontUrl"
+                  class="flex items-center justify-center gap-2 p-3 rounded-lg mt-2 text-blue-600 font-semibold hover:bg-blue-50 transition-colors border-t border-gray-200 pt-3"
+                >
+                  <i class="bi bi-house text-lg"></i>
+                  <span>View All</span>
+                </Link>
+              </template>
             </nav>
           </div>
 
@@ -588,81 +797,50 @@ const nextTopRated = () => {
             </div>
           </section>
 
-          <!-- Featured Products -->
-          <section class="mb-8">
-            <div class="flex items-center justify-between mb-6">
-              <h2 class="text-2xl font-bold text-gray-900">{{ sectionsData.featured_title }}</h2>
-              <div class="flex items-center gap-2">
-                <button
-                  @click="prevProductSlide"
-                  :disabled="currentProductSlide === 0"
-                  class="w-10 h-10 bg-gray-100 hover:bg-gray-200 rounded-full flex items-center justify-center transition-colors disabled:opacity-50"
-                >
-                  <ChevronLeft class="w-5 h-5" />
-                </button>
-                <button
-                  @click="nextProductSlide"
-                  :disabled="currentProductSlide >= Math.ceil(featuredProducts.length / 4) - 1"
-                  class="w-10 h-10 bg-gray-100 hover:bg-gray-200 rounded-full flex items-center justify-center transition-colors disabled:opacity-50"
-                >
-                  <ChevronRight class="w-5 h-5" />
-                </button>
+          <!-- Custom Sections -->
+          <template v-for="(section, index) in customSectionsWithProducts" :key="'custom-' + index">
+            <section :id="`featured-custom-${index}`" class="mb-8">
+              <div class="flex items-center justify-between mb-6">
+                <div>
+                  <h2 class="text-2xl font-bold text-gray-900">{{ section.title || `Section ${index + 1}` }}</h2>
+                  <p v-if="section.subtitle" class="text-gray-600 text-sm mt-1">{{ section.subtitle }}</p>
+                </div>
               </div>
-            </div>
-
-            <div class="relative overflow-hidden">
-              <div 
-                class="flex transition-transform duration-500"
-                :style="{ transform: `translateX(-${currentProductSlide * 100}%)` }"
-              >
-                <div
-                  v-for="(chunk, chunkIndex) in Array(Math.ceil(featuredProducts.length / 4))"
-                  :key="chunkIndex"
-                  class="w-full grid grid-cols-2 md:grid-cols-4 gap-4 flex-shrink-0"
-                >
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div v-for="product in paginatedCustomProducts(section, index)" :key="product.id">
+                  <!-- Card style: classic -->
                   <div
-                    v-for="product in featuredProducts.slice(chunkIndex * 4, (chunkIndex + 1) * 4)"
-                    :key="product.id"
-                    class="group bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-xl transition-all"
+                    v-if="getSectionCardStyle(section) === 'classic'"
+                    class="group relative bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-xl transition-all duration-300"
                   >
-                    <!-- Product Image -->
-                    <Link :href="getProductHref(product)" class="block relative aspect-square overflow-hidden bg-gray-100">
-                      <img
-                        :src="getProductImage(product)"
-                        :alt="product.name"
-                        class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                      />
-                      
-                      <!-- Discount Badge -->
-                      <div class="absolute top-2 left-2">
-                        <span class="px-2 py-1 bg-red-600 text-white text-xs font-bold rounded">-50%</span>
-                      </div>
-
-                      <!-- Quick Actions -->
-                      <div class="absolute top-2 right-2 flex flex-col gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div class="relative aspect-square overflow-hidden bg-gray-100">
+                      <Link :href="getProductHref(product)" class="block absolute inset-0 z-0">
+                        <img
+                          :src="getProductImage(product)"
+                          :alt="product.name"
+                          class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                        />
+                      </Link>
+                      <div class="absolute top-2 right-2 flex flex-col gap-2 opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 transition-all duration-300 z-10">
                         <button
+                          type="button"
                           @click.stop="$emit('quick-view', product)"
-                          class="w-8 h-8 bg-white rounded-full shadow-lg flex items-center justify-center hover:bg-gray-100 transition-colors"
+                          class="w-10 h-10 bg-white rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-gray-700 hover:text-blue-600 hover:scale-110 active:scale-95 transition-transform duration-200"
+                          title="Quick View"
                         >
-                          <Eye class="w-4 h-4 text-gray-700" />
+                          <Eye class="w-5 h-5" />
                         </button>
                         <button
+                          type="button"
                           @click.stop="$emit('add-to-cart', product)"
                           :disabled="getStockStatus(product) === 'out_of_stock'"
-                          class="w-8 h-8 bg-blue-600 rounded-full shadow-lg flex items-center justify-center hover:bg-blue-700 transition-colors disabled:opacity-50"
+                          class="w-10 h-10 bg-blue-600 hover:bg-blue-700 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-white hover:scale-110 active:scale-95 transition-transform duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+                          title="Add to Cart"
                         >
-                          <ShoppingCart class="w-4 h-4 text-white" />
-                        </button>
-                        <button
-                          class="w-8 h-8 bg-white rounded-full shadow-lg flex items-center justify-center hover:bg-gray-100 transition-colors"
-                          @click.stop="$emit('toggle-wishlist', product)"
-                        >
-                          <Heart class="w-4 h-4 text-gray-700" />
+                          <ShoppingCart class="w-5 h-5" />
                         </button>
                       </div>
-                    </Link>
-
-                    <!-- Product Info -->
+                    </div>
                     <div class="p-4">
                       <Link :href="getProductHref(product)" class="block">
                         <h3 class="font-semibold text-sm text-gray-900 mb-2 line-clamp-2 min-h-[2.5rem]">
@@ -680,9 +858,9 @@ const nextTopRated = () => {
                               : 'text-gray-300 fill-gray-300'
                           ]"
                         />
-                        <span class="text-xs text-gray-500 ml-1">(35)</span>
+                        <span class="text-xs text-gray-500 ml-1">({{ product.total_reviews || 0 }})</span>
                       </div>
-                      <div class="flex items-baseline gap-2 mb-2">
+                      <div class="flex items-baseline gap-2">
                         <span class="text-lg font-bold text-blue-600">
                           {{ formatCurrency(product.sale_price || product.price) }}
                         </span>
@@ -693,45 +871,159 @@ const nextTopRated = () => {
                           {{ formatCurrency(product.price) }}
                         </span>
                       </div>
-                      <p class="text-xs text-green-600 font-semibold">Stock Available</p>
+                    </div>
+                  </div>
+
+                  <!-- Card style: image with text overlay -->
+                  <div
+                    v-else-if="getSectionCardStyle(section) === 'overlay'"
+                    class="group relative rounded-lg overflow-hidden border border-gray-200 hover:shadow-xl transition-all duration-300 bg-gray-900"
+                  >
+                    <Link :href="getProductHref(product)" class="block">
+                      <div class="relative aspect-square">
+                        <img
+                          :src="getProductImage(product)"
+                          :alt="product.name"
+                          class="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                        <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"></div>
+                        <div class="absolute bottom-0 left-0 right-0 p-4 text-white">
+                          <h3 class="font-semibold text-sm line-clamp-2 mb-1">{{ product.name }}</h3>
+                          <div class="flex items-center gap-2">
+                            <span v-if="product.sale_price" class="text-xs text-gray-200 line-through">{{ formatCurrency(product.price) }}</span>
+                            <span class="text-lg font-bold">{{ formatCurrency(product.sale_price || product.price) }}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </Link>
+                    <div class="absolute top-2 right-2 flex flex-col gap-2 opacity-0 group-hover:opacity-100 transition-opacity z-10">
+                      <button
+                        type="button"
+                        @click.stop="$emit('quick-view', product)"
+                        class="w-9 h-9 bg-white rounded-full shadow-lg flex items-center justify-center text-gray-700 hover:text-blue-600"
+                        title="Quick View"
+                      >
+                        <Eye class="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        @click.stop="$emit('add-to-cart', product)"
+                        :disabled="getStockStatus(product) === 'out_of_stock'"
+                        class="w-9 h-9 rounded-full shadow-lg flex items-center justify-center text-white hover:opacity-90 disabled:opacity-50"
+                        :style="{ backgroundColor: themeColors.primary || accentColor }"
+                        title="Add to Cart"
+                      >
+                        <ShoppingCart class="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Card style: minimal -->
+                  <div
+                    v-else
+                    class="group bg-white rounded-lg border border-gray-200 overflow-hidden hover:border-blue-300 hover:shadow-md"
+                  >
+                    <Link :href="getProductHref(product)" class="block">
+                      <div class="relative aspect-square overflow-hidden bg-gray-100">
+                        <img
+                          :src="getProductImage(product)"
+                          :alt="product.name"
+                          class="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      </div>
+                    </Link>
+                    <div class="p-4">
+                      <Link :href="getProductHref(product)" class="block">
+                        <h3 class="font-semibold text-sm text-gray-900 mb-1 line-clamp-2 min-h-[2.5rem]">
+                          {{ product.name }}
+                        </h3>
+                      </Link>
+                      <div class="flex items-baseline gap-2 mb-2">
+                        <span v-if="product.sale_price" class="text-xs text-gray-400 line-through">{{ formatCurrency(product.price) }}</span>
+                        <span class="text-base font-bold" :style="{ color: themeColors.primary || accentColor }">
+                          {{ formatCurrency(product.sale_price || product.price) }}
+                        </span>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <button
+                          type="button"
+                          class="px-3 py-1.5 rounded-full text-xs font-semibold border border-gray-200 hover:border-blue-300 hover:text-blue-600"
+                          @click.stop="$emit('quick-view', product)"
+                        >
+                          Quick View
+                        </button>
+                        <button
+                          type="button"
+                          :disabled="getStockStatus(product) === 'out_of_stock'"
+                          class="px-3 py-1.5 rounded-full text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                          :style="{ backgroundColor: themeColors.primary || accentColor }"
+                          @click.stop="$emit('add-to-cart', product)"
+                        >
+                          Add to cart
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          </section>
+              <StorefrontPagination
+                v-if="customSectionLastPage(section) > 1"
+                :current-page="customSectionCurrentPage(index)"
+                :last-page="customSectionLastPage(section)"
+                :total="section.products.length"
+                :per-page="productsPerPage"
+                :accent-color="accentColor"
+                :scroll-target-id="`featured-custom-${index}`"
+                @page-change="(p) => setCustomSectionPage(index, p)"
+              />
+            </section>
+          </template>
 
-          <!-- Bestsellers Section -->
-          <section class="mb-8">
+          <!-- All Products Section -->
+          <section
+            v-if="allProductsList.length > 0"
+            id="featured-all-products"
+            class="mb-8 scroll-mt-4"
+          >
             <div class="flex items-center justify-between mb-6">
-              <div>
-                <h2 class="text-2xl font-bold text-gray-900">{{ sectionsData.bestsellers_title }}</h2>
-                <p class="text-gray-600 text-sm mt-1">{{ sectionsData.bestsellers_subtitle }}</p>
-              </div>
-              <button
-                v-if="hasMoreBestsellers"
-                @click="nextBestsellers"
-                class="text-blue-600 hover:text-blue-700 font-semibold text-sm flex items-center gap-1"
-              >
-                Show More <ChevronRight class="w-4 h-4" />
-              </button>
+              <h2 class="text-2xl font-bold text-gray-900">
+                {{ sections?.all_products_section?.title || 'All Products' }}
+              </h2>
             </div>
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div
-                v-for="product in bestsellerProducts.slice(0, 8)"
+                v-for="product in allProductsPaginated"
                 :key="product.id"
-                class="group bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-xl transition-all"
+                class="group relative bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-xl transition-all duration-300"
               >
-                <Link :href="getProductHref(product)" class="block relative aspect-square overflow-hidden bg-gray-100">
-                  <img
-                    :src="getProductImage(product)"
-                    :alt="product.name"
-                    class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                  />
-                  <div class="absolute top-2 left-2">
-                    <span class="px-2 py-1 bg-orange-500 text-white text-xs font-bold rounded">HOT</span>
+                <div class="relative aspect-square overflow-hidden bg-gray-100">
+                  <Link :href="getProductHref(product)" class="block absolute inset-0 z-0">
+                    <img
+                      :src="getProductImage(product)"
+                      :alt="product.name"
+                      class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                    />
+                  </Link>
+                  <div class="absolute top-2 right-2 flex flex-col gap-2 opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 transition-all duration-300 z-10">
+                    <button
+                      type="button"
+                      @click.stop="$emit('quick-view', product)"
+                      class="w-10 h-10 bg-white rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-gray-700 hover:text-blue-600 hover:scale-110 active:scale-95 transition-transform duration-200"
+                      title="Quick View"
+                    >
+                      <Eye class="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      @click.stop="$emit('add-to-cart', product)"
+                      :disabled="getStockStatus(product) === 'out_of_stock'"
+                      class="w-10 h-10 bg-blue-600 hover:bg-blue-700 rounded-full shadow-lg hover:shadow-xl flex items-center justify-center text-white hover:scale-110 active:scale-95 transition-transform duration-200 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+                      title="Add to Cart"
+                    >
+                      <ShoppingCart class="w-5 h-5" />
+                    </button>
                   </div>
-                </Link>
+                </div>
                 <div class="p-4">
                   <Link :href="getProductHref(product)" class="block">
                     <h3 class="font-semibold text-sm text-gray-900 mb-2 line-clamp-2 min-h-[2.5rem]">
@@ -765,196 +1057,16 @@ const nextTopRated = () => {
                 </div>
               </div>
             </div>
-          </section>
-
-          <!-- New Arrivals Section -->
-          <section class="mb-8">
-            <div class="flex items-center justify-between mb-6">
-              <div>
-                <h2 class="text-2xl font-bold text-gray-900">{{ sectionsData.new_arrivals_title }}</h2>
-                <p class="text-gray-600 text-sm mt-1">{{ sectionsData.new_arrivals_subtitle }}</p>
-              </div>
-              <button
-                v-if="hasMoreNewArrivals"
-                @click="nextNewArrivals"
-                class="text-blue-600 hover:text-blue-700 font-semibold text-sm flex items-center gap-1"
-              >
-                Show More <ChevronRight class="w-4 h-4" />
-              </button>
-            </div>
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div
-                v-for="product in newArrivalProducts.slice(0, 8)"
-                :key="product.id"
-                class="group bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-xl transition-all"
-              >
-                <Link :href="getProductHref(product)" class="block relative aspect-square overflow-hidden bg-gray-100">
-                  <img
-                    :src="getProductImage(product)"
-                    :alt="product.name"
-                    class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                  />
-                  <div class="absolute top-2 left-2">
-                    <span class="px-2 py-1 bg-green-500 text-white text-xs font-bold rounded">NEW</span>
-                  </div>
-                </Link>
-                <div class="p-4">
-                  <Link :href="getProductHref(product)" class="block">
-                    <h3 class="font-semibold text-sm text-gray-900 mb-2 line-clamp-2 min-h-[2.5rem]">
-                      {{ product.name }}
-                    </h3>
-                  </Link>
-                  <div class="flex items-center gap-1 mb-2">
-                    <Star
-                      v-for="i in 5"
-                      :key="i"
-                      :class="[
-                        'w-3 h-3',
-                        i <= Math.round(product.average_rating || 5)
-                          ? 'text-yellow-400 fill-yellow-400'
-                          : 'text-gray-300 fill-gray-300'
-                      ]"
-                    />
-                    <span class="text-xs text-gray-500 ml-1">({{ product.total_reviews || 0 }})</span>
-                  </div>
-                  <div class="flex items-baseline gap-2">
-                    <span class="text-lg font-bold text-blue-600">
-                      {{ formatCurrency(product.sale_price || product.price) }}
-                    </span>
-                    <span
-                      v-if="product.sale_price"
-                      class="text-sm text-gray-400 line-through"
-                    >
-                      {{ formatCurrency(product.price) }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Top Rated Section -->
-          <section class="mb-8">
-            <div class="flex items-center justify-between mb-6">
-              <div>
-                <h2 class="text-2xl font-bold text-gray-900">{{ sectionsData.top_rated_title }}</h2>
-                <p class="text-gray-600 text-sm mt-1">{{ sectionsData.top_rated_subtitle }}</p>
-              </div>
-              <button
-                v-if="hasMoreTopRated"
-                @click="nextTopRated"
-                class="text-blue-600 hover:text-blue-700 font-semibold text-sm flex items-center gap-1"
-              >
-                Show More <ChevronRight class="w-4 h-4" />
-              </button>
-            </div>
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div
-                v-for="product in topRatedProducts.slice(0, 8)"
-                :key="product.id"
-                class="group bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-xl transition-all"
-              >
-                <Link :href="getProductHref(product)" class="block relative aspect-square overflow-hidden bg-gray-100">
-                  <img
-                    :src="getProductImage(product)"
-                    :alt="product.name"
-                    class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                  />
-                  <div class="absolute top-2 left-2">
-                    <span class="px-2 py-1 bg-yellow-500 text-white text-xs font-bold rounded">
-                      <i class="bi bi-star-fill text-xs"></i> TOP
-                    </span>
-                  </div>
-                </Link>
-                <div class="p-4">
-                  <Link :href="getProductHref(product)" class="block">
-                    <h3 class="font-semibold text-sm text-gray-900 mb-2 line-clamp-2 min-h-[2.5rem]">
-                      {{ product.name }}
-                    </h3>
-                  </Link>
-                  <div class="flex items-center gap-1 mb-2">
-                    <Star
-                      v-for="i in 5"
-                      :key="i"
-                      :class="[
-                        'w-3 h-3',
-                        i <= Math.round(product.average_rating || 5)
-                          ? 'text-yellow-400 fill-yellow-400'
-                          : 'text-gray-300 fill-gray-300'
-                      ]"
-                    />
-                    <span class="text-xs text-gray-500 ml-1">({{ product.total_reviews || 0 }})</span>
-                  </div>
-                  <div class="flex items-baseline gap-2">
-                    <span class="text-lg font-bold text-blue-600">
-                      {{ formatCurrency(product.sale_price || product.price) }}
-                    </span>
-                    <span
-                      v-if="product.sale_price"
-                      class="text-sm text-gray-400 line-through"
-                    >
-                      {{ formatCurrency(product.price) }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Custom Sections -->
-          <section v-for="(section, index) in customSectionsData" :key="index" class="mb-8">
-            <div class="flex items-center justify-between mb-6">
-              <div>
-                <h2 class="text-2xl font-bold text-gray-900">{{ section.title || `Section ${index + 1}` }}</h2>
-                <p v-if="section.subtitle" class="text-gray-600 text-sm mt-1">{{ section.subtitle }}</p>
-              </div>
-            </div>
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div
-                v-for="product in getCustomSectionProducts(section).slice(0, 8)"
-                :key="product.id"
-                class="group bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-xl transition-all"
-              >
-                <Link :href="getProductHref(product)" class="block relative aspect-square overflow-hidden bg-gray-100">
-                  <img
-                    :src="getProductImage(product)"
-                    :alt="product.name"
-                    class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                  />
-                </Link>
-                <div class="p-4">
-                  <Link :href="getProductHref(product)" class="block">
-                    <h3 class="font-semibold text-sm text-gray-900 mb-2 line-clamp-2 min-h-[2.5rem]">
-                      {{ product.name }}
-                    </h3>
-                  </Link>
-                  <div class="flex items-center gap-1 mb-2">
-                    <Star
-                      v-for="i in 5"
-                      :key="i"
-                      :class="[
-                        'w-3 h-3',
-                        i <= Math.round(product.average_rating || 5)
-                          ? 'text-yellow-400 fill-yellow-400'
-                          : 'text-gray-300 fill-gray-300'
-                      ]"
-                    />
-                    <span class="text-xs text-gray-500 ml-1">({{ product.total_reviews || 0 }})</span>
-                  </div>
-                  <div class="flex items-baseline gap-2">
-                    <span class="text-lg font-bold text-blue-600">
-                      {{ formatCurrency(product.sale_price || product.price) }}
-                    </span>
-                    <span
-                      v-if="product.sale_price"
-                      class="text-sm text-gray-400 line-through"
-                    >
-                      {{ formatCurrency(product.price) }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <StorefrontPagination
+              v-if="allProductsLastPage > 1"
+              :current-page="allProductsPage"
+              :last-page="allProductsLastPage"
+              :total="allProductsList.length"
+              :per-page="productsPerPage"
+              :accent-color="accentColor"
+              scroll-target-id="featured-all-products"
+              @page-change="setAllProductsPage"
+            />
           </section>
 
           <!-- Special Offers Banner -->
@@ -979,7 +1091,7 @@ const nextTopRated = () => {
     </div>
 
     <!-- Footer -->
-    <footer class="bg-gray-900 text-gray-300 mt-12">
+    <footer class="bg-gray-900 text-gray-300 mt-12 pb-20 md:pb-12">
       <div class="container mx-auto px-4 max-w-7xl py-12">
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8 mb-8">
           <!-- About Section -->
@@ -1096,6 +1208,63 @@ const nextTopRated = () => {
         </div>
       </div>
     </footer>
+
+    <!-- Mobile Bottom Navigation -->
+    <StorefrontBottomNav
+      :cart-count="cartCount"
+      :cart-url="cartUrl"
+      :account-url="accountUrl"
+      :storefront-url="storefrontUrl"
+      :accent-color="themeColors.primary || accentColor"
+      :favorite-count="favoriteCount"
+    />
+
+    <!-- All Categories Modal -->
+    <div
+      v-if="showAllCategoriesModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      @click.self="showAllCategoriesModal = false"
+    >
+      <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-hidden flex flex-col">
+        <!-- Modal Header -->
+        <div class="flex items-center justify-between p-6 border-b border-gray-200">
+          <h2 class="text-2xl font-bold text-gray-900">All Categories</h2>
+          <button
+            @click="showAllCategoriesModal = false"
+            class="p-2 rounded-lg hover:bg-gray-100 transition-colors"
+          >
+            <i class="bi bi-x-lg text-gray-600 text-xl"></i>
+          </button>
+        </div>
+
+        <!-- Modal Content -->
+        <div class="flex-1 overflow-y-auto p-6">
+          <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            <Link
+              v-for="(category, index) in displaySidebarCategories"
+              :key="`modal-category-${category.id || index}`"
+              :href="category.link"
+              @click="showAllCategoriesModal = false"
+              class="flex flex-col items-center justify-center p-4 rounded-xl border-2 border-gray-200 hover:border-blue-500 hover:bg-blue-50 transition-all duration-200 group"
+            >
+              <div class="w-16 h-16 rounded-full bg-blue-100 group-hover:bg-blue-200 flex items-center justify-center mb-3 transition-colors">
+                <i :class="`${category.icon || 'bi-bag'} text-2xl text-blue-600`"></i>
+              </div>
+              <span class="font-semibold text-gray-900 text-center group-hover:text-blue-600 transition-colors">
+                {{ category.name || 'Category' }}
+              </span>
+            </Link>
+          </div>
+        </div>
+
+        <!-- Modal Footer -->
+        <div class="p-6 border-t border-gray-200">
+          <div class="text-center text-sm text-gray-600">
+            <span class="font-semibold">{{ displaySidebarCategories.length }}</span> categories available
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 

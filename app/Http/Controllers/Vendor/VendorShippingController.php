@@ -33,7 +33,7 @@ class VendorShippingController extends Controller
         
         // Get shipped orders
         $shippedOrders = \App\Models\Buyer\BuyerOrder::where('vendor_id', $vendor->id)
-            ->whereIn('status', ['in_transit', 'delivered'])
+            ->whereIn('status', ['shipped', 'delivered'])
             ->with(['buyer', 'items.product'])
             ->latest()
             ->paginate(15);

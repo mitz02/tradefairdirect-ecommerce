@@ -45,21 +45,24 @@ class BuyerProductReviewController extends Controller
             return back()->withErrors(['product' => 'You have already reviewed this product.']);
         }
 
-        // If order_id is provided, verify it belongs to buyer and contains this product
+        // If order_id is provided, verify it belongs to buyer, is delivered/completed, and contains this product
         $isVerifiedPurchase = false;
         if (isset($validated['order_id'])) {
             $order = BuyerOrder::where('id', $validated['order_id'])
                 ->where('buyer_id', $buyer->id)
                 ->where('vendor_id', $product->vendor_id)
+                ->whereIn('status', ['delivered', 'completed'])
                 ->first();
 
-            if ($order) {
-                // Check if order contains this product
-                $orderItem = $order->items()->where('product_id', $validated['product_id'])->first();
-                if ($orderItem) {
-                    $isVerifiedPurchase = true;
-                }
+            if (!$order) {
+                return back()->withErrors(['order' => 'You can only review products from delivered or completed orders.']);
             }
+
+            $orderItem = $order->items()->where('product_id', $validated['product_id'])->first();
+            if (!$orderItem) {
+                return back()->withErrors(['order' => 'This product was not in the specified order.']);
+            }
+            $isVerifiedPurchase = true;
         }
 
         // Handle image uploads
@@ -79,11 +82,11 @@ class BuyerProductReviewController extends Controller
             'title' => $validated['title'] ?? null,
             'comment' => $validated['comment'] ?? null,
             'images' => $imageUrls,
-            'is_approved' => false, // Requires vendor approval
+            'is_approved' => true, // Show immediately; vendor can still moderate via dashboard
             'is_verified_purchase' => $isVerifiedPurchase,
         ]);
 
-        return back()->with('success', 'Product review submitted successfully. It will be visible after vendor approval.');
+        return back()->with('success', 'Product review submitted successfully.');
     }
 
     /**

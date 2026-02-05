@@ -22,7 +22,7 @@ class VendorOrderController extends Controller
         
         // Use BuyerOrder as the main source, filtered by vendor_id
         $query = \App\Models\Buyer\BuyerOrder::where('vendor_id', $vendor->id)
-            ->with(['buyer', 'items.product', 'logisticsProvider'])
+            ->with(['buyer', 'items.product'])
             ->latest();
         
         // Filter by status
@@ -75,11 +75,32 @@ class VendorOrderController extends Controller
         // Use BuyerOrder
         $order = BuyerOrder::where('id', $orderId)
             ->where('vendor_id', $vendor->id)
-            ->with(['buyer', 'items.product', 'items.variation', 'logisticsProvider', 'disputes'])
+            ->with(['buyer', 'items.product', 'items.variation', 'disputes'])
             ->firstOrFail();
 
+        // Get existing vendor ratings for completed orders
+        $existingBuyerRating = null;
+        $existingProductRatings = collect();
+        if ($order->status === 'completed') {
+            $existingBuyerRating = \App\Models\VendorBuyerRating::where('vendor_id', $vendor->id)
+                ->where('order_id', $order->id)
+                ->first();
+            $existingProductRatings = \App\Models\VendorOrderItemReview::where('vendor_id', $vendor->id)
+                ->where('order_id', $order->id)
+                ->get()
+                ->keyBy('order_item_id');
+        }
+
+        $orderData = $order->toArray();
+        $orderData['existing_buyer_rating'] = $existingBuyerRating;
+        if (isset($orderData['items'])) {
+            foreach ($orderData['items'] as &$item) {
+                $item['existing_vendor_review'] = $existingProductRatings->get($item['id'] ?? null);
+            }
+        }
+
         return Inertia::render('vendor/orders/Show', [
-            'order' => $order,
+            'order' => $orderData,
         ]);
     }
 
@@ -102,14 +123,14 @@ class VendorOrderController extends Controller
         }
 
         $validated = $request->validate([
-            'status' => 'required|in:pending,processing,picked,cancelled',
+            'status' => 'required|in:pending,processing,picked,shipped,delivered,completed,cancelled',
             'tracking_number' => 'nullable|string|max:255',
         ]);
 
         $updateData = ['status' => $validated['status']];
         
-        // Set shipped_at when status changes to shipped/in_transit
-        if (in_array($validated['status'], ['in_transit', 'picked']) && !$order->shipped_at) {
+        // Set shipped_at when status changes to shipped
+        if (in_array($validated['status'], ['shipped', 'picked']) && !$order->shipped_at) {
             $updateData['shipped_at'] = now();
         }
         

@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Vendor;
 
 use App\Http\Controllers\Controller;
+use App\Models\BannerSlot;
 use App\Models\Vendor;
+use App\Models\VendorBanner;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -30,7 +32,7 @@ class VendorStorefrontController extends Controller
     // Get ALL vendor products for product selection (not filtered by status/approval)
     // This allows vendors to select any of their products for sections, regardless of status
     $vendorProducts = $vendor->products()
-        ->select('id', 'name', 'price', 'sale_price', 'sku', 'images', 'status', 'approval_status')
+        ->select('id', 'name', 'slug', 'price', 'sale_price', 'sku', 'images', 'status', 'approval_status')
         ->orderBy('name')
         ->get()
         ->map(function ($product) {
@@ -57,6 +59,7 @@ class VendorStorefrontController extends Controller
             return [
                 'id' => $product->id,
                 'name' => $product->name,
+                'slug' => $product->slug ?? null,
                 'price' => (float) $product->price,
                 'sale_price' => $product->sale_price ? (float) $product->sale_price : null,
                 'sku' => $product->sku,
@@ -67,6 +70,49 @@ class VendorStorefrontController extends Controller
         })
         ->values(); // Ensure sequential array keys
 
+    $allowedDesigns = ['eco_fresh', 'featured_hero', 'motif'];
+    $storeDesign = in_array($vendor->store_design, $allowedDesigns, true) ? $vendor->store_design : 'eco_fresh';
+
+    // Motif: default to 3 Hot Deal product cards from vendor's first 3 products when none set
+    $motifHeroBanners = [];
+    $motifHeroActiveBannerId = null;
+    if ($storeDesign === 'motif') {
+        $themeSettings = is_array($themeSettings) ? $themeSettings : [];
+        $hotDeals = $themeSettings['hot_deals'] ?? null;
+        if (empty($hotDeals) || !is_array($hotDeals)) {
+            $firstThree = $vendorProducts->take(3);
+            $themeSettings['hot_deals'] = $firstThree->map(function ($p) {
+                return [
+                    'product_id' => $p['id'],
+                    'title' => '',
+                    'button_text' => 'Shop Now',
+                    'bg_color' => '#EF4444',
+                ];
+            })->values()->toArray();
+        }
+        $motifHeroActiveBannerId = $themeSettings['motif_hero_active_banner_id'] ?? null;
+        $motifSlot = BannerSlot::where('code', 'MOTIF_HERO')->first();
+        if ($motifSlot) {
+            $motifHeroBanners = VendorBanner::where('vendor_id', $vendor->id)
+                ->where('banner_slot_id', $motifSlot->id)
+                ->orderByDesc('created_at')
+                ->get()
+                ->map(function ($b) {
+                    $settings = $b->settings ?? [];
+                    $config = $settings['banner_config'] ?? $settings;
+                    return [
+                        'id' => $b->id,
+                        'title' => $b->title,
+                        'created_at' => $b->created_at?->toIso8601String(),
+                        'settings' => $settings,
+                        'banner_config' => $config,
+                    ];
+                })
+                ->values()
+                ->all();
+        }
+    }
+
     return Inertia::render('vendor/storefront/Index', [
             'vendor' => [
                 'id' => $vendor->id,
@@ -74,26 +120,16 @@ class VendorStorefrontController extends Controller
                 'store_slug' => $vendor->store_slug,
                 'store_description' => $vendor->store_description,
                 'store_logo' => $vendor->store_logo ? '/storage/' . $vendor->store_logo : null,
-                'store_design' => $vendor->store_design ?? 'default',
+                'store_design' => $storeDesign,
                 'accent_color' => $vendor->accent_color ?? '#F68B1E',
                 'banner' => $vendor->banner ? '/storage/' . $vendor->banner : null,
                 'theme_settings' => $themeSettings,
             ],
             'designOptions' => [
                 [
-                    'value' => 'default',
-                    'label' => 'Modern Clean',
-                    'description' => 'Clean, professional layout with enhanced product cards and quick view',
-                ],
-                [
                     'value' => 'eco_fresh',
                     'label' => 'Eco Fresh',
                     'description' => 'Fresh organic theme with colorful categories and promotional banners',
-                ],
-                [
-                    'value' => 'classic_grid',
-                    'label' => 'Classic Grid',
-                    'description' => 'Traditional e-commerce layout with uniform product grid',
                 ],
                 [
                     'value' => 'featured_hero',
@@ -101,9 +137,9 @@ class VendorStorefrontController extends Controller
                     'description' => 'Highlight featured products with large hero banner',
                 ],
                 [
-                    'value' => 'masonry_magazine',
-                    'label' => 'Masonry Magazine',
-                    'description' => 'Modern creative layout with variable height cards',
+                    'value' => 'motif',
+                    'label' => 'Motif',
+                    'description' => 'Modern design with pink accents, decorative patterns, and vibrant hero banner',
                 ],
             ],
             'accentColorPalette' => [
@@ -117,6 +153,8 @@ class VendorStorefrontController extends Controller
                 '#EC4899', // Pink
             ],
             'vendorProducts' => $vendorProducts,
+            'motifHeroBanners' => $motifHeroBanners,
+            'motifHeroActiveBannerId' => $motifHeroActiveBannerId,
         ]);
     }
 
@@ -134,7 +172,7 @@ class VendorStorefrontController extends Controller
             'store_slug' => 'nullable|string|max:255|unique:vendors,store_slug,' . $vendor->id,
             'store_description' => 'nullable|string|max:1000',
             'store_logo' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:2048',
-            'store_design' => 'required|in:default,eco_fresh,classic_grid,featured_hero,masonry_magazine',
+            'store_design' => 'required|in:eco_fresh,featured_hero,motif',
             'accent_color' => 'required|string|regex:/^#[0-9A-Fa-f]{6}$/',
             'banner' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:5120',
             'theme_settings' => 'nullable|array',
@@ -300,6 +338,49 @@ class VendorStorefrontController extends Controller
                         $themeSettings['trending_section']['promotional_banner']['image'] = $trendingBannerPath;
                     } elseif (isset($themeSettings['trending_section']['promotional_banner']['image']) && !is_string($themeSettings['trending_section']['promotional_banner']['image']) && isset($existingSettings['trending_section']['promotional_banner']['image'])) {
                         $themeSettings['trending_section']['promotional_banner']['image'] = $existingSettings['trending_section']['promotional_banner']['image'];
+                    }
+                }
+
+                // Handle Motif theme hero slider images (desktop + mobile per slide)
+                if ($vendor->store_design === 'motif' || $request->input('store_design') === 'motif') {
+                    if (isset($themeSettings['hero_slides']) && is_array($themeSettings['hero_slides'])) {
+                        foreach ($themeSettings['hero_slides'] as $index => &$slide) {
+                            $desktopKey = "motif_hero_slide_{$index}";
+                            $mobileKey = "motif_hero_slide_mobile_{$index}";
+                            if ($request->hasFile($desktopKey)) {
+                                $file = $request->file($desktopKey);
+                                if (isset($existingSettings['hero_slides'][$index]['image']) && is_string($existingSettings['hero_slides'][$index]['image'])) {
+                                    Storage::disk('public')->delete($existingSettings['hero_slides'][$index]['image']);
+                                }
+                                $slide['image'] = $file->store('vendors/theme-images', 'public');
+                            } elseif (isset($existingSettings['hero_slides'][$index]['image'])) {
+                                $slide['image'] = $existingSettings['hero_slides'][$index]['image'];
+                            }
+                            if ($request->hasFile($mobileKey)) {
+                                $file = $request->file($mobileKey);
+                                if (isset($existingSettings['hero_slides'][$index]['image_mobile']) && is_string($existingSettings['hero_slides'][$index]['image_mobile'])) {
+                                    Storage::disk('public')->delete($existingSettings['hero_slides'][$index]['image_mobile']);
+                                }
+                                $slide['image_mobile'] = $file->store('vendors/theme-images', 'public');
+                            } elseif (isset($existingSettings['hero_slides'][$index]['image_mobile'])) {
+                                $slide['image_mobile'] = $existingSettings['hero_slides'][$index]['image_mobile'];
+                            }
+                        }
+                    }
+                    // Handle Motif hot_deals images
+                    if (isset($themeSettings['hot_deals']) && is_array($themeSettings['hot_deals'])) {
+                        foreach ($themeSettings['hot_deals'] as $index => &$deal) {
+                            $fileKey = "motif_hot_deal_{$index}";
+                            if ($request->hasFile($fileKey)) {
+                                $file = $request->file($fileKey);
+                                if (isset($existingSettings['hot_deals'][$index]['image']) && is_string($existingSettings['hot_deals'][$index]['image'])) {
+                                    Storage::disk('public')->delete($existingSettings['hot_deals'][$index]['image']);
+                                }
+                                $deal['image'] = $file->store('vendors/theme-images', 'public');
+                            } elseif (isset($existingSettings['hot_deals'][$index]['image'])) {
+                                $deal['image'] = $existingSettings['hot_deals'][$index]['image'];
+                            }
+                        }
                     }
                 }
 

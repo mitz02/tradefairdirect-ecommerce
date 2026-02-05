@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\AdminSetting;
+use App\Models\BannerSlot;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -77,12 +78,51 @@ class AdminSettingController extends Controller
                 'prefix' => 'TFD',
                 'digits' => 13,
             ]),
+            'banner_slots' => $this->getBannerSlotsForSettings(),
+            'sponsored_product_pricing' => AdminSetting::getValue('admin_settings_sponsored_product_pricing', [
+                'tiers' => [
+                    ['days' => 7, 'price' => 5000],
+                    ['days' => 14, 'price' => 9000],
+                    ['days' => 30, 'price' => 15000],
+                ],
+            ]),
         ];
 
         return Inertia::render('admin/settings/Index', [
             'settings' => $settings,
             'packages' => $packages,
         ]);
+    }
+
+    /**
+     * Banner slots with dimension fields for Settings → Banner upload dimensions.
+     */
+    private function getBannerSlotsForSettings(): array
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasTable('banner_slots')) {
+            return [];
+        }
+        return BannerSlot::orderBy('display_order')
+            ->orderBy('name')
+            ->get()
+            ->map(fn ($slot) => [
+                'id' => $slot->id,
+                'name' => $slot->name,
+                'code' => $slot->code,
+                'description' => $slot->description,
+                'desktop_width_min' => $slot->desktop_width_min,
+                'desktop_width_max' => $slot->desktop_width_max,
+                'desktop_height_min' => $slot->desktop_height_min,
+                'desktop_height_max' => $slot->desktop_height_max,
+                'mobile_width_min' => $slot->mobile_width_min,
+                'mobile_width_max' => $slot->mobile_width_max,
+                'mobile_height_min' => $slot->mobile_height_min,
+                'mobile_height_max' => $slot->mobile_height_max,
+                'is_active' => $slot->is_active ?? true,
+                'display_order' => $slot->display_order ?? 0,
+            ])
+            ->values()
+            ->all();
     }
 
     public function updatePlatform(Request $request)
@@ -172,6 +212,29 @@ class AdminSettingController extends Controller
         AdminSetting::setValue('admin_settings_sku', $validated);
 
         return back()->with('success', 'SKU settings updated successfully.');
+    }
+
+    /**
+     * Update sponsored product pricing tiers (days => price). Minimum 7 days.
+     */
+    public function updateSponsoredProductPricing(Request $request)
+    {
+        $validated = $request->validate([
+            'tiers' => 'required|array|min:1',
+            'tiers.*.days' => 'required|integer|min:7|max:365',
+            'tiers.*.price' => 'required|numeric|min:0',
+        ]);
+
+        // Sort by days and ensure unique days (keep first occurrence)
+        $tiers = collect($validated['tiers'])
+            ->unique('days')
+            ->sortBy('days')
+            ->values()
+            ->all();
+
+        AdminSetting::setValue('admin_settings_sponsored_product_pricing', ['tiers' => $tiers]);
+
+        return back()->with('success', 'Sponsored product pricing updated successfully.');
     }
 
     public function updateJobs(Request $request)

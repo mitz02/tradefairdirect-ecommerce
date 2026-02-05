@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Guest;
 use App\Http\Controllers\Controller;
 use App\Models\GuestSession;
 use App\Models\Buyer\BuyerOrder;
+use App\Services\Guest\GuestToUserConverter;
 use App\Services\PaymentGatewayService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -353,6 +354,7 @@ class GuestPaymentController extends Controller
                         'status' => 'processing',
                         'transaction_id' => $session->id,
                     ]);
+                    
                 }
             }
 
@@ -494,6 +496,7 @@ class GuestPaymentController extends Controller
                             'status' => 'processing',
                             'transaction_id' => $data['data']['id'] ?? $txRef,
                         ]);
+                        
                     }
                 }
 

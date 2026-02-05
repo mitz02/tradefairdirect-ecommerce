@@ -77,7 +77,7 @@ class BuyerSupportController extends Controller
 
         $disputeNumber = 'DSP-' . strtoupper(Str::random(10));
 
-        BuyerDispute::create([
+        $created = BuyerDispute::create([
             'buyer_id' => $buyer->id,
             'order_id' => $order->id,
             'vendor_id' => $order->vendor_id,
@@ -95,7 +95,7 @@ class BuyerSupportController extends Controller
             'type' => 'dispute_created',
             'title' => 'Dispute Created',
             'message' => "Your dispute #{$disputeNumber} has been submitted and is under review.",
-            'action_url' => "/buyer/support/disputes/{$disputeNumber}",
+            'action_url' => "/buyer/support/disputes/{$created->id}",
         ]);
 
         return back()->with('success', 'Dispute submitted successfully.');
@@ -107,7 +107,9 @@ class BuyerSupportController extends Controller
     public function disputeDetail($dispute): Response
     {
         $buyer = auth()->user();
-        $buyerDispute = BuyerDispute::findOrFail($dispute);
+        $buyerDispute = is_numeric($dispute)
+            ? BuyerDispute::findOrFail($dispute)
+            : BuyerDispute::where('dispute_number', $dispute)->firstOrFail();
 
         if ($buyerDispute->buyer_id !== $buyer->id) {
             abort(403);

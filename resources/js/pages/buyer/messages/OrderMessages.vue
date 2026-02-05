@@ -6,7 +6,7 @@ import CardHeader from "@/components/ui/card-header.vue"
 import CardTitle from "@/components/ui/card-title.vue"
 import Button from "@/components/ui/button.vue"
 import Input from "@/components/ui/input.vue"
-import { router, useForm } from '@inertiajs/vue3'
+import { router } from '@inertiajs/vue3'
 import { ArrowLeft, Send, Paperclip, ExternalLink } from 'lucide-vue-next'
 import { ref } from 'vue'
 
@@ -21,11 +21,9 @@ const props = defineProps({
   }
 })
 
-const form = useForm({
-  message: '',
-  attachments: [],
-})
-
+const message = ref('')
+const attachments = ref([])
+const processing = ref(false)
 const fileInput = ref(null)
 
 const openFileInput = () => {
@@ -33,22 +31,30 @@ const openFileInput = () => {
 }
 
 const handleFileChange = (event) => {
-  const files = Array.from(event.target.files)
-  form.attachments = files
+  attachments.value = Array.from(event.target.files || [])
 }
 
 const submit = () => {
-  form.post('/buyer/messages', {
-    data: {
-      order_id: props.order.id,
-      message: form.message,
-    },
+  const msg = (message.value || '').trim()
+  if (!msg) return
+
+  processing.value = true
+  const formData = new FormData()
+  formData.append('order_id', String(props.order.id))
+  formData.append('message', msg)
+  attachments.value.forEach((file) => formData.append('attachments[]', file))
+
+  router.post('/buyer/messages', formData, {
     forceFormData: true,
     preserveScroll: true,
     onSuccess: () => {
-      form.reset()
-      form.attachments = []
-    }
+      message.value = ''
+      attachments.value = []
+      fileInput.value && (fileInput.value.value = '')
+    },
+    onFinish: () => {
+      processing.value = false
+    },
   })
 }
 </script>
@@ -108,7 +114,7 @@ const submit = () => {
               <form @submit.prevent="submit" class="space-y-2">
                 <div class="flex gap-2">
                   <Input
-                    v-model="form.message"
+                    v-model="message"
                     placeholder="Type your message..."
                     class="flex-1"
                     required
@@ -124,13 +130,13 @@ const submit = () => {
                   <Button type="button" variant="outline" @click="openFileInput">
                     <Paperclip class="h-4 w-4" />
                   </Button>
-                  <Button type="submit" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90" :disabled="form.processing">
+                  <Button type="submit" class="bg-[#F68B1E] hover:bg-[#F68B1E]/90" :disabled="processing">
                     <Send class="h-4 w-4" />
                   </Button>
                 </div>
-                <div v-if="form.attachments.length > 0" class="flex gap-2 flex-wrap">
+                <div v-if="attachments.length > 0" class="flex gap-2 flex-wrap">
                   <span
-                    v-for="(file, index) in form.attachments"
+                    v-for="(file, index) in attachments"
                     :key="index"
                     class="text-xs bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded"
                   >

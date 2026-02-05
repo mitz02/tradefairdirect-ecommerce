@@ -102,6 +102,9 @@ Route::prefix('admin')->name('admin.')->middleware(['auth:admin', 'admin'])->gro
         Route::get('/{category}/edit', [AdminCategoryController::class, 'edit'])->name('edit');
         Route::put('/{category}', [AdminCategoryController::class, 'update'])->name('update');
         Route::delete('/{category}', [AdminCategoryController::class, 'destroy'])->name('destroy');
+        Route::get('/{category}/products/add', [AdminCategoryController::class, 'addProductsForm'])->name('products.add-form');
+        Route::post('/{category}/products', [AdminCategoryController::class, 'addProducts'])->name('products.add');
+        Route::delete('/{category}/products/{productId}', [AdminCategoryController::class, 'removeProduct'])->name('products.remove');
     });
 
     // Flash Sales Management (Single instance)
@@ -117,11 +120,28 @@ Route::prefix('admin')->name('admin.')->middleware(['auth:admin', 'admin'])->gro
         Route::delete('/products/{flashSaleProduct}', [AdminFlashSaleController::class, 'destroyProduct'])->name('products.destroy');
     });
 
+    // Homepage Sections (dynamic sections → categories on homepage)
+    Route::prefix('homepage-sections')->name('homepage-sections.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'index'])->name('index');
+        Route::get('/create', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'create'])->name('create');
+        Route::post('/', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'store'])->name('store');
+        Route::get('/product-search', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'searchProducts'])->name('products.search');
+        Route::get('/{homepageSection}/add-products', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'addProducts'])->name('add-products');
+        Route::get('/{homepageSection}/edit', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'edit'])->name('edit');
+        Route::put('/{homepageSection}', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'update'])->name('update');
+        Route::delete('/{homepageSection}', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'destroy'])->name('destroy');
+        Route::post('/{homepageSection}/products', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'addProduct'])->name('products.add');
+        Route::delete('/{homepageSection}/products/{product}', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'removeProduct'])->name('products.remove');
+        Route::post('/{homepageSection}/toggle-active', [\App\Http\Controllers\Admin\AdminHomepageSectionController::class, 'toggleActive'])->name('toggle-active');
+    });
+
     // Sponsored Products Management
     Route::prefix('sponsored-products')->name('sponsored-products.')->group(function () {
         Route::get('/', [AdminSponsoredProductController::class, 'index'])->name('index');
         Route::get('/create', [AdminSponsoredProductController::class, 'create'])->name('create');
         Route::post('/', [AdminSponsoredProductController::class, 'store'])->name('store');
+        Route::post('/{sponsoredProduct}/approve', [AdminSponsoredProductController::class, 'approve'])->name('approve');
+        Route::post('/{sponsoredProduct}/reject', [AdminSponsoredProductController::class, 'reject'])->name('reject');
         Route::get('/{sponsoredProduct}', [AdminSponsoredProductController::class, 'show'])->name('show');
         Route::get('/{sponsoredProduct}/edit', [AdminSponsoredProductController::class, 'edit'])->name('edit');
         Route::put('/{sponsoredProduct}', [AdminSponsoredProductController::class, 'update'])->name('update');
@@ -145,11 +165,33 @@ Route::prefix('admin')->name('admin.')->middleware(['auth:admin', 'admin'])->gro
         Route::delete('/{banner}', [\App\Http\Controllers\Admin\AdminVendorBannerController::class, 'destroy'])->name('destroy');
     });
 
+    Route::prefix('admin-banners')->name('admin-banners.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\Admin\AdminBannerController::class, 'index'])->name('index');
+        Route::get('/create', [\App\Http\Controllers\Admin\AdminBannerController::class, 'create'])->name('create');
+        Route::post('/', [\App\Http\Controllers\Admin\AdminBannerController::class, 'store'])->name('store');
+        Route::get('/{banner}/edit', [\App\Http\Controllers\Admin\AdminBannerController::class, 'editBanner'])->name('edit');
+        Route::put('/{banner}', [\App\Http\Controllers\Admin\AdminBannerController::class, 'updateBanner'])->name('update');
+        Route::post('/{banner}/activate', [\App\Http\Controllers\Admin\AdminBannerController::class, 'activate'])->name('activate');
+        Route::post('/{banner}/deactivate', [\App\Http\Controllers\Admin\AdminBannerController::class, 'deactivate'])->name('deactivate');
+        Route::delete('/{banner}', [\App\Http\Controllers\Admin\AdminBannerController::class, 'destroy'])->name('destroy');
+    });
+    Route::get('/banner-customizer', [\App\Http\Controllers\Admin\AdminBannerController::class, 'customizer'])->name('banner-customizer.index');
+    Route::post('/banner-customizer/save', [\App\Http\Controllers\Admin\AdminBannerController::class, 'saveCustomizer'])->name('banner-customizer.save');
+
     // Orders Management
     Route::prefix('orders')->name('orders.')->group(function () {
         Route::get('/', [AdminOrderController::class, 'index'])->name('index');
         Route::get('/{order}', [AdminOrderController::class, 'show'])->name('show');
         Route::post('/{order}/update-status', [AdminOrderController::class, 'updateStatus'])->name('update-status');
+    });
+
+    // Disputes & Refunds Management
+    Route::prefix('disputes')->name('disputes.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\Admin\AdminDisputeController::class, 'index'])->name('index');
+        Route::get('/disputes/{dispute}', [\App\Http\Controllers\Admin\AdminDisputeController::class, 'showDispute'])->name('show-dispute');
+        Route::post('/disputes/{dispute}/resolve', [\App\Http\Controllers\Admin\AdminDisputeController::class, 'resolveDispute'])->name('resolve-dispute');
+        Route::get('/returns/{return}', [\App\Http\Controllers\Admin\AdminDisputeController::class, 'showReturn'])->name('show-return');
+        Route::post('/returns/{return}/resolve', [\App\Http\Controllers\Admin\AdminDisputeController::class, 'resolveReturn'])->name('resolve-return');
     });
 
     // Coupons Management
@@ -174,12 +216,15 @@ Route::prefix('admin')->name('admin.')->middleware(['auth:admin', 'admin'])->gro
     // Settings
     Route::prefix('settings')->name('settings.')->group(function () {
         Route::get('/', [AdminSettingController::class, 'index'])->name('index');
+        Route::get('/shipping', [\App\Http\Controllers\Admin\AdminShippingController::class, 'index'])->name('shipping');
+        Route::post('/shipping', [\App\Http\Controllers\Admin\AdminShippingController::class, 'update'])->name('shipping.update');
         Route::post('/platform', [AdminSettingController::class, 'updatePlatform'])->name('platform');
         Route::post('/payment', [AdminSettingController::class, 'updatePayment'])->name('payment');
         Route::post('/tax-shipping', [AdminSettingController::class, 'updateTaxShipping'])->name('tax-shipping');
         Route::post('/features', [AdminSettingController::class, 'updateFeatures'])->name('features');
         Route::post('/security', [AdminSettingController::class, 'updateSecurity'])->name('security');
         Route::post('/sku', [AdminSettingController::class, 'updateSku'])->name('sku');
+        Route::post('/sponsored-product-pricing', [AdminSettingController::class, 'updateSponsoredProductPricing'])->name('sponsored-product-pricing');
         Route::post('/jobs', [AdminSettingController::class, 'updateJobs'])->name('jobs');
         Route::match(['post', 'put'], '/subscription', [AdminSettingController::class, 'updateSubscription'])->name('subscription');
     });

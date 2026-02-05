@@ -7,12 +7,14 @@ class SearchCriteria
     public function __construct(
         public readonly ?string $searchTerm = null,
         public readonly ?int $categoryId = null,
+        public readonly ?string $sectionSlug = null,
         public readonly ?float $minPrice = null,
         public readonly ?float $maxPrice = null,
         public readonly ?int $vendorId = null,
         public readonly ?string $brand = null,
         public readonly ?string $productType = null,
         public readonly ?bool $featured = null,
+        public readonly ?bool $sponsored = null,
         public readonly ?bool $inStock = null,
         public readonly ?bool $hasDiscount = null,
         public readonly ?int $minRating = null,
@@ -27,6 +29,7 @@ class SearchCriteria
         return array_filter([
             'search' => $this->searchTerm,
             'category' => $this->categoryId,
+            'section' => $this->sectionSlug,
             'min_price' => $this->minPrice,
             'max_price' => $this->maxPrice,
             'vendor_id' => $this->vendorId,
@@ -44,12 +47,14 @@ class SearchCriteria
     public function hasFilters(): bool
     {
         return $this->categoryId !== null
+            || $this->sectionSlug !== null
             || $this->minPrice !== null
             || $this->maxPrice !== null
             || $this->vendorId !== null
             || $this->brand !== null
             || $this->productType !== null
             || $this->featured !== null
+            || $this->sponsored !== null
             || $this->inStock !== null
             || $this->hasDiscount !== null
             || $this->minRating !== null;

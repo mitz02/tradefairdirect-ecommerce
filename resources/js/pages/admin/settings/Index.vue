@@ -1,5 +1,5 @@
 <script setup>
-import { watch, ref } from 'vue'
+import { watch, ref, reactive, onMounted } from 'vue'
 import AdminDashboardLayout from "@/components/layout/admin/AdminDashboardLayout.vue"
 import Card from "@/components/ui/card.vue"
 import CardContent from "@/components/ui/card-content.vue"
@@ -11,7 +11,7 @@ import Button from "@/components/ui/button.vue"
 import Input from "@/components/ui/input.vue"
 import Label from "@/components/ui/label.vue"
 import { useForm, router } from '@inertiajs/vue3'
-import { Settings, Globe, CreditCard, Truck, Shield, ToggleLeft, Briefcase, Crown, Info } from 'lucide-vue-next'
+import { Settings, Globe, CreditCard, Truck, Shield, ToggleLeft, Briefcase, Crown, Info, Sparkles, ImageIcon } from 'lucide-vue-next'
 import Switch from "@/components/ui/switch.vue"
 import { toast } from 'vue-sonner'
 
@@ -77,6 +77,14 @@ const jobsForm = useForm({
   auto_delete_period_value: props.settings.jobs?.auto_delete_period_value ?? 1,
   auto_delete_period_unit: props.settings.jobs?.auto_delete_period_unit || 'weeks',
   flash_sale_min_discount_percentage: props.settings.jobs?.flash_sale_min_discount_percentage ?? 10.00,
+})
+
+const sponsoredProductPricingForm = useForm({
+  tiers: (props.settings.sponsored_product_pricing?.tiers || [
+    { days: 7, price: 5000 },
+    { days: 14, price: 9000 },
+    { days: 30, price: 15000 },
+  ]).map(t => ({ days: Number(t.days) || 7, price: Number(t.price) || 0 })),
 })
 
 const subscriptionForm = useForm({
@@ -236,6 +244,98 @@ const addFileType = () => {
 
 const removeFileType = (index) => {
   jobsForm.allowed_file_types.splice(index, 1)
+}
+
+const addSponsoredTier = () => {
+  sponsoredProductPricingForm.tiers.push({ days: 7, price: 0 })
+}
+
+const removeSponsoredTier = (index) => {
+  sponsoredProductPricingForm.tiers.splice(index, 1)
+}
+
+const updateSponsoredProductPricing = () => {
+  sponsoredProductPricingForm.post('/admin/settings/sponsored-product-pricing', {
+    preserveScroll: true,
+    onSuccess: () => {
+      toast.success('Sponsored product pricing updated successfully.')
+    },
+    onError: (errors) => {
+      toast.error(errors.tiers ? (Array.isArray(errors.tiers) ? errors.tiers[0] : errors.tiers) : 'Failed to update.')
+    }
+  })
+}
+
+// Banner slot dimensions (for Settings → Banner upload dimensions)
+// Use reactive so nested fields stay reactive when accordion content is shown after click
+const slotForms = reactive({})
+const savingSlotId = ref(null)
+
+function syncSlotFormsFromProps() {
+  const slots = props.settings?.banner_slots
+  if (!slots || !Array.isArray(slots)) return
+  slots.forEach(s => {
+    const id = s.id
+    slotForms[id] = {
+      desktop_width_min: s.desktop_width_min != null ? Number(s.desktop_width_min) : '',
+      desktop_width_max: s.desktop_width_max != null ? Number(s.desktop_width_max) : '',
+      desktop_height_min: s.desktop_height_min != null ? Number(s.desktop_height_min) : '',
+      desktop_height_max: s.desktop_height_max != null ? Number(s.desktop_height_max) : '',
+      mobile_width_min: s.mobile_width_min != null ? Number(s.mobile_width_min) : '',
+      mobile_width_max: s.mobile_width_max != null ? Number(s.mobile_width_max) : '',
+      mobile_height_min: s.mobile_height_min != null ? Number(s.mobile_height_min) : '',
+      mobile_height_max: s.mobile_height_max != null ? Number(s.mobile_height_max) : '',
+    }
+  })
+}
+
+watch(() => props.settings?.banner_slots, syncSlotFormsFromProps, { immediate: true, deep: true })
+onMounted(syncSlotFormsFromProps)
+
+function getSlotForm(slot) {
+  if (!slot || slot.id == null) return null
+  if (!slotForms[slot.id]) {
+    slotForms[slot.id] = {
+      desktop_width_min: slot.desktop_width_min != null ? Number(slot.desktop_width_min) : '',
+      desktop_width_max: slot.desktop_width_max != null ? Number(slot.desktop_width_max) : '',
+      desktop_height_min: slot.desktop_height_min != null ? Number(slot.desktop_height_min) : '',
+      desktop_height_max: slot.desktop_height_max != null ? Number(slot.desktop_height_max) : '',
+      mobile_width_min: slot.mobile_width_min != null ? Number(slot.mobile_width_min) : '',
+      mobile_width_max: slot.mobile_width_max != null ? Number(slot.mobile_width_max) : '',
+      mobile_height_min: slot.mobile_height_min != null ? Number(slot.mobile_height_min) : '',
+      mobile_height_max: slot.mobile_height_max != null ? Number(slot.mobile_height_max) : '',
+    }
+  }
+  return slotForms[slot.id]
+}
+
+const saveBannerSlot = (slot) => {
+  const form = slotForms[slot.id]
+  if (!form) return
+  const payload = {
+    name: slot.name,
+    description: slot.description ?? '',
+    desktop_width_min: form.desktop_width_min === '' ? null : Number(form.desktop_width_min),
+    desktop_width_max: form.desktop_width_max === '' ? null : Number(form.desktop_width_max),
+    desktop_height_min: form.desktop_height_min === '' ? null : Number(form.desktop_height_min),
+    desktop_height_max: form.desktop_height_max === '' ? null : Number(form.desktop_height_max),
+    mobile_width_min: form.mobile_width_min === '' ? null : Number(form.mobile_width_min),
+    mobile_width_max: form.mobile_width_max === '' ? null : Number(form.mobile_width_max),
+    mobile_height_min: form.mobile_height_min === '' ? null : Number(form.mobile_height_min),
+    mobile_height_max: form.mobile_height_max === '' ? null : Number(form.mobile_height_max),
+  }
+  savingSlotId.value = slot.id
+  router.put(`/admin/banner-slots/${slot.id}`, payload, {
+    preserveScroll: true,
+    onSuccess: () => {
+      toast.success(`"${slot.name}" dimensions updated.`)
+      savingSlotId.value = null
+    },
+    onError: () => {
+      toast.error('Failed to update slot dimensions.')
+      savingSlotId.value = null
+    },
+  })
 }
 </script>
 
@@ -541,6 +641,153 @@ const removeFileType = (index) => {
                     Save Subscription Settings
                   </Button>
                 </form>
+              </AccordionContent>
+            </AccordionItem>
+
+            <!-- Sponsored Product Pricing -->
+            <AccordionItem value="sponsored-product-pricing">
+              <AccordionTrigger class="px-6 hover:no-underline">
+                <div class="flex items-center gap-3">
+                  <Sparkles class="h-5 w-5 text-orange-500" />
+                  <span class="font-semibold">Sponsored Product Pricing</span>
+                </div>
+              </AccordionTrigger>
+              <AccordionContent class="px-6 pb-6">
+                <form @submit.prevent="updateSponsoredProductPricing" class="space-y-6">
+                  <p class="text-sm text-gray-600 dark:text-gray-400">
+                    Set pricing tiers for vendors who want to sponsor their products. Vendors pay per duration (minimum 7 days). Each tier is: number of days → price in ₦.
+                  </p>
+                  <div class="space-y-3">
+                    <div 
+                      v-for="(tier, index) in sponsoredProductPricingForm.tiers" 
+                      :key="index"
+                      class="flex flex-wrap items-end gap-3 p-4 border rounded-lg bg-gray-50 dark:bg-gray-800"
+                    >
+                      <div class="space-y-2 min-w-[100px]">
+                        <Label :for="`tier-days-${index}`">Days</Label>
+                        <Input 
+                          :id="`tier-days-${index}`"
+                          v-model.number="tier.days" 
+                          type="number" 
+                          min="7" 
+                          max="365"
+                          required
+                        />
+                      </div>
+                      <div class="space-y-2 min-w-[120px]">
+                        <Label :for="`tier-price-${index}`">Price (₦)</Label>
+                        <Input 
+                          :id="`tier-price-${index}`"
+                          v-model.number="tier.price" 
+                          type="number" 
+                          min="0" 
+                          step="0.01"
+                          required
+                        />
+                      </div>
+                      <Button 
+                        type="button" 
+                        variant="outline" 
+                        size="sm" 
+                        @click="removeSponsoredTier(index)"
+                        :disabled="sponsoredProductPricingForm.tiers.length <= 1"
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                  <Button type="button" variant="outline" @click="addSponsoredTier">
+                    + Add tier
+                  </Button>
+                  <Button type="submit" :disabled="sponsoredProductPricingForm.processing" class="bg-orange-500 hover:bg-orange-600 ml-2">
+                    Save Sponsored Product Pricing
+                  </Button>
+                </form>
+              </AccordionContent>
+            </AccordionItem>
+
+            <!-- Banner upload dimensions -->
+            <AccordionItem value="banner-dimensions">
+              <AccordionTrigger class="px-6 hover:no-underline">
+                <div class="flex items-center gap-3">
+                  <ImageIcon class="h-5 w-5 text-orange-500" />
+                  <span class="font-semibold">Banner Upload Dimensions</span>
+                </div>
+              </AccordionTrigger>
+              <AccordionContent class="px-6 pb-6">
+                <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                  Set allowed image dimensions (in pixels) for each banner slot. These apply to both admin and vendor banner uploads (desktop and mobile). Leave mobile fields empty if the slot has no mobile version.
+                </p>
+                <div v-if="!(settings.banner_slots && settings.banner_slots.length)" class="p-4 border rounded-lg bg-gray-50 dark:bg-gray-800 text-center">
+                  <p class="text-sm text-gray-600 dark:text-gray-400">No banner slots found. Create slots in Banner Slots first.</p>
+                </div>
+                <div v-else class="space-y-6">
+                  <div
+                    v-for="slot in (settings.banner_slots || [])"
+                    :key="slot.id"
+                    class="p-4 border rounded-lg bg-gray-50 dark:bg-gray-800 space-y-4"
+                  >
+                    <div class="flex items-center justify-between flex-wrap gap-2">
+                      <div>
+                        <h3 class="font-semibold text-gray-900 dark:text-white">{{ slot.name }}</h3>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">{{ slot.code }}</p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        class="bg-orange-500 hover:bg-orange-600"
+                        :disabled="savingSlotId === slot.id || !getSlotForm(slot)"
+                        @click="saveBannerSlot(slot)"
+                      >
+                        {{ savingSlotId === slot.id ? 'Saving…' : 'Save Slot' }}
+                      </Button>
+                    </div>
+                    <div v-if="getSlotForm(slot)" class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div class="space-y-3">
+                        <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">Desktop (px)</h4>
+                        <div class="grid grid-cols-2 gap-3">
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-dw-min`">Width min</Label>
+                            <Input :id="`slot-${slot.id}-dw-min`" v-model.number="getSlotForm(slot).desktop_width_min" type="number" min="0" placeholder="e.g. 800" />
+                          </div>
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-dw-max`">Width max</Label>
+                            <Input :id="`slot-${slot.id}-dw-max`" v-model.number="getSlotForm(slot).desktop_width_max" type="number" min="0" placeholder="e.g. 1200" />
+                          </div>
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-dh-min`">Height min</Label>
+                            <Input :id="`slot-${slot.id}-dh-min`" v-model.number="getSlotForm(slot).desktop_height_min" type="number" min="0" placeholder="e.g. 350" />
+                          </div>
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-dh-max`">Height max</Label>
+                            <Input :id="`slot-${slot.id}-dh-max`" v-model.number="getSlotForm(slot).desktop_height_max" type="number" min="0" placeholder="e.g. 550" />
+                          </div>
+                        </div>
+                      </div>
+                      <div class="space-y-3">
+                        <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">Mobile (px)</h4>
+                        <div class="grid grid-cols-2 gap-3">
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-mw-min`">Width min</Label>
+                            <Input :id="`slot-${slot.id}-mw-min`" v-model.number="getSlotForm(slot).mobile_width_min" type="number" min="0" placeholder="e.g. 380" />
+                          </div>
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-mw-max`">Width max</Label>
+                            <Input :id="`slot-${slot.id}-mw-max`" v-model.number="getSlotForm(slot).mobile_width_max" type="number" min="0" placeholder="e.g. 380" />
+                          </div>
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-mh-min`">Height min</Label>
+                            <Input :id="`slot-${slot.id}-mh-min`" v-model.number="getSlotForm(slot).mobile_height_min" type="number" min="0" placeholder="e.g. 550" />
+                          </div>
+                          <div class="space-y-1">
+                            <Label :for="`slot-${slot.id}-mh-max`">Height max</Label>
+                            <Input :id="`slot-${slot.id}-mh-max`" v-model.number="getSlotForm(slot).mobile_height_max" type="number" min="0" placeholder="e.g. 550" />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </AccordionContent>
             </AccordionItem>
 

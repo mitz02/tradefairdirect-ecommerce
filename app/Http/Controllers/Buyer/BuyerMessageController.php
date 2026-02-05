@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\Buyer\BuyerMessage;
 use App\Models\Buyer\BuyerOrder;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
@@ -135,12 +134,13 @@ class BuyerMessageController extends Controller
         if (isset($validated['order_id'])) {
             $order = BuyerOrder::where('id', $validated['order_id'])
                 ->where('buyer_id', $buyer->id)
+                ->with('vendor.user')
                 ->firstOrFail();
             $vendor = $order->vendor;
             $logisticsProvider = $order->logisticsProvider;
         } elseif (isset($validated['vendor_id'])) {
             // General vendor conversation
-            $vendor = \App\Models\Vendor::findOrFail($validated['vendor_id']);
+            $vendor = \App\Models\Vendor::with('user')->findOrFail($validated['vendor_id']);
         } elseif (isset($validated['logistics_provider_id'])) {
             // Logistics conversation
             $logisticsProvider = \App\Models\User::where('id', $validated['logistics_provider_id'])
@@ -171,7 +171,7 @@ class BuyerMessageController extends Controller
         ]);
 
         // Generate WhatsApp fallback URL if vendor has phone
-        if ($vendor->user->phone ?? null) {
+        if ($vendor && ($vendor->user?->phone ?? null)) {
             $whatsappNumber = $vendor->user->phone;
             $whatsappMessage = $order 
                 ? urlencode("Hello, I have a question about order #{$order->order_number}")
@@ -183,8 +183,7 @@ class BuyerMessageController extends Controller
 
         // Create notification for vendor (if vendor exists)
         if ($vendor) {
-            // Check if this is the first message in this session (first message from this buyer to this vendor)
-            // A session is considered new if there are no previous messages from this buyer to this vendor
+            // Check if this is the first message in this conversation (first message from this buyer to this vendor)
             $previousMessagesCount = \App\Models\Buyer\BuyerMessage::where('buyer_id', $buyer->id)
                 ->where('vendor_id', $vendor->id)
                 ->where('sender_type', 'buyer')
@@ -193,13 +192,7 @@ class BuyerMessageController extends Controller
             
             $isFirstMessageInSession = $previousMessagesCount === 0;
 
-            // Check if vendor is online by checking for active session (last activity within last 5 minutes)
-            $vendorIsOnline = DB::table('sessions')
-                ->where('user_id', $vendor->user_id)
-                ->where('last_activity', '>=', now()->subMinutes(5)->timestamp)
-                ->exists();
-
-            // Create notification
+            // Create notification (dashboard - always for new messages)
             // Note: vendor_id in vendor_notifications references users.id, not vendors.id
             $notification = \App\Models\VendorNotification::create([
                 'vendor_id' => $vendor->user_id,
@@ -216,8 +209,8 @@ class BuyerMessageController extends Controller
                 'is_read' => false,
             ]);
 
-            // Send email notification if vendor is not online (only for first message in session)
-            if ($isFirstMessageInSession && !$vendorIsOnline && $vendor->user->email) {
+            // Send email notification for first message in conversation (always - both email and dashboard)
+            if ($isFirstMessageInSession && ($vendor->user?->email ?? null)) {
                 try {
                     Mail::send('emails.vendor.new-message', [
                         'buyer' => $buyer,

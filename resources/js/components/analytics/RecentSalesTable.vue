@@ -1,4 +1,5 @@
 <script setup>
+import { router } from '@inertiajs/vue3'
 import Table from "@/components/ui/table.vue"
 import TableBody from "@/components/ui/table-body.vue"
 import TableCell from "@/components/ui/table-cell.vue"
@@ -14,6 +15,12 @@ defineProps({
     required: true
   }
 })
+
+const viewOrder = (sale) => {
+  if (sale?.id) {
+    router.visit(route('vendor.orders.show', sale.id))
+  }
+}
 
 const formatCurrency = (amount) => {
   return new Intl.NumberFormat('en-NG', {
@@ -51,7 +58,12 @@ const getStatusBadgeClass = (status) => {
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="sale in sales" :key="sale.id" class="hover:bg-gray-50 dark:hover:bg-gray-800">
+        <TableRow
+          v-for="sale in sales"
+          :key="sale.id"
+          class="hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors"
+          @click="viewOrder(sale)"
+        >
           <TableCell class="font-medium text-gray-900 dark:text-gray-50">{{ sale.order_number || `#${sale.id}` }}</TableCell>
           <TableCell class="text-gray-800 dark:text-gray-200">{{ sale.customerName }}</TableCell>
           <TableCell class="text-gray-800 dark:text-gray-200">{{ sale.productName }}</TableCell>

@@ -19,10 +19,13 @@ class BuyerAddress extends Model
         'email',
         'address_line_1',
         'address_line_2',
+        'closest_bus_stop',
         'city',
+        'town',
         'state',
-        'postal_code',
         'country',
+        'latitude',
+        'longitude',
         'is_default',
     ];
 

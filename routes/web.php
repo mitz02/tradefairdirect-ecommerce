@@ -35,9 +35,17 @@ Route::get('/cookie-policy', function () {
     return \Inertia\Inertia::render('public/CookiePolicy');
 })->name('cookie.policy');
 
+// Sponsored product tracking (click redirect + impression) – before /products/{slug} to avoid conflict
+Route::get('/go/sponsored/{sponsoredProduct}', [\App\Http\Controllers\Public\SponsoredProductTrackingController::class, 'redirect'])
+    ->name('go.sponsored');
+Route::get('/sponsored-products/{sponsoredProduct}/impression', [\App\Http\Controllers\Public\SponsoredProductTrackingController::class, 'impression'])
+    ->middleware('throttle:120,1')
+    ->name('sponsored.impression');
+
 // Public Product Routes
 Route::get('/products', [\App\Http\Controllers\Public\ProductController::class, 'index'])->name('products.index');
 Route::get('/products/autocomplete', [\App\Http\Controllers\Public\ProductController::class, 'autocomplete'])->name('products.autocomplete');
+Route::get('/products/recommendations', [\App\Http\Controllers\Public\ProductController::class, 'recommendations'])->name('products.recommendations');
 Route::get('/products/{slug}', [\App\Http\Controllers\Public\ProductController::class, 'show'])->name('product.show');
 
 // Public Jobs Routes (accessible to everyone, no authentication required)
@@ -50,11 +58,15 @@ Route::get('/logistics', [\App\Http\Controllers\Public\LogisticsController::clas
 // Public Storefront Routes
 Route::prefix('store')->name('storefront.')->middleware([\App\Http\Middleware\ApplyVendorDesign::class])->group(function () {
     Route::get('/{slug}', [\App\Http\Controllers\Public\StorefrontController::class, 'show'])->name('show');
+    Route::get('/{slug}/category/custom/{id}', [\App\Http\Controllers\Public\StorefrontController::class, 'categoryCustom'])->name('category.custom');
+    Route::get('/{slug}/category/{categorySlug}', [\App\Http\Controllers\Public\StorefrontController::class, 'category'])->name('category');
     Route::get('/{slug}/autocomplete', [\App\Http\Controllers\Public\StorefrontController::class, 'autocomplete'])->name('autocomplete');
 });
 
-// Newsletter Subscription
-Route::post('/newsletter/subscribe', [\App\Http\Controllers\Public\NewsletterController::class, 'subscribe'])->name('newsletter.subscribe');
+// Newsletter Subscription (throttle: 5 per minute to prevent abuse)
+Route::post('/newsletter/subscribe', [\App\Http\Controllers\Public\NewsletterController::class, 'subscribe'])
+    ->middleware('throttle:5,1')
+    ->name('newsletter.subscribe');
 
 // Login route - redirects to buyer login
 Route::middleware('guest')->group(function () {
@@ -70,6 +82,14 @@ Route::middleware('guest')->group(function () {
 Route::get('/buyer/payment/callback', [\App\Http\Controllers\Buyer\PaymentController::class, 'callback'])->name('buyer.payment.callback');
 Route::post('/buyer/payment/webhook', [\App\Http\Controllers\Buyer\PaymentController::class, 'webhook'])->name('buyer.payment.webhook');
 
+// Checkout redirect: /checkout -> guest or buyer checkout based on auth
+Route::get('/checkout', function () {
+    if (auth()->check() && (auth()->user()->buyer || auth()->user()->role === 'buyer')) {
+        return redirect()->route('buyer.cart.index');
+    }
+    return redirect()->route('guest.checkout.index');
+})->name('checkout');
+
 // Guest Cart Routes (no auth required)
 Route::prefix('guest')->name('guest.')->group(function () {
     Route::get('/cart', [\App\Http\Controllers\Guest\GuestCartController::class, 'index'])->name('cart.index');
@@ -78,6 +98,17 @@ Route::prefix('guest')->name('guest.')->group(function () {
     Route::delete('/cart/{index}', [\App\Http\Controllers\Guest\GuestCartController::class, 'destroy'])->name('cart.destroy');
     Route::post('/cart/clear', [\App\Http\Controllers\Guest\GuestCartController::class, 'clear'])->name('cart.clear');
     Route::get('/cart/count', [\App\Http\Controllers\Guest\GuestCartController::class, 'count'])->name('cart.count');
+    Route::get('/location/approximate', [\App\Http\Controllers\Guest\GuestLocationController::class, 'approximate'])
+        ->name('location.approximate');
+    Route::post('/shipping/calculate', [\App\Http\Controllers\ShippingController::class, 'calculate'])
+        ->middleware('throttle:60,1')
+        ->name('shipping.calculate');
+    Route::get('/checkout', [\App\Http\Controllers\Guest\GuestCheckoutController::class, 'index'])->name('checkout.index');
+    Route::post('/checkout', [\App\Http\Controllers\Guest\GuestCheckoutController::class, 'store'])->name('checkout.store');
+    Route::get('/checkout/success', [\App\Http\Controllers\Guest\GuestCheckoutController::class, 'success'])->name('checkout.success');
+    Route::match(['get', 'post'], '/payment/initialize', [\App\Http\Controllers\Guest\GuestPaymentController::class, 'initialize'])->name('payment.initialize');
+    Route::get('/payment/callback', [\App\Http\Controllers\Guest\GuestPaymentController::class, 'callback'])->name('payment.callback');
+    Route::get('/orders/track', [\App\Http\Controllers\Guest\GuestOrderTrackingController::class, 'track'])->name('orders.track');
 });
 
 
@@ -145,8 +176,11 @@ Route::delete('/products/{vendorProduct}', [VendorProductController::class, 'des
     Route::get('/orders/disputes-tickets', [\App\Http\Controllers\Vendor\VendorDisputeController::class, 'index'])->name('orders.disputes-tickets');
     Route::post('/orders/disputes-tickets', [\App\Http\Controllers\Vendor\VendorDisputeController::class, 'store'])->name('orders.disputes-tickets.store');
     Route::patch('/orders/disputes-tickets/{vendorDisputeTicket}', [\App\Http\Controllers\Vendor\VendorDisputeController::class, 'update'])->name('orders.disputes-tickets.update');
+    Route::get('/orders/{orderId}/receipt/download', [\App\Http\Controllers\Vendor\OrderReceiptController::class, 'download'])->name('orders.receipt.download');
+    Route::post('/orders/rate-buyer', [\App\Http\Controllers\Vendor\VendorRatingController::class, 'rateBuyer'])->name('orders.rate-buyer');
+    Route::post('/orders/rate-product', [\App\Http\Controllers\Vendor\VendorRatingController::class, 'rateProduct'])->name('orders.rate-product');
     Route::get('/orders/{vendorOrder}', [VendorOrderController::class, 'show'])->name('orders.show');
-     Route::get('/orders/{orderId}', [VendorOrderController::class, 'show'])->name('orders.show');
+    Route::get('/orders/{orderId}', [VendorOrderController::class, 'show'])->name('orders.show');
     // Earnings & Payouts
     Route::get('/earnings', [VendorEarningController::class, 'index'])->name('earnings.index');
     Route::get('/earnings/payout-requests', [VendorEarningController::class, 'payoutRequests'])->name('earnings.payout-requests');
@@ -197,11 +231,22 @@ Route::delete('/products/{vendorProduct}', [VendorProductController::class, 'des
     Route::get('/banner-promotions', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'index'])->name('banner-promotions.index');
     Route::post('/banner-promotions', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'store'])->name('banner-promotions.store');
     Route::put('/banner-promotions/{banner}', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'update'])->name('banner-promotions.update');
+    Route::post('/banner-promotions/{banner}/pay', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'pay'])->name('banner-promotions.pay');
     Route::post('/banner-promotions/{banner}/resubmit', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'resubmit'])->name('banner-promotions.resubmit');
     Route::get('/banner-promotions/{banner}/payment/callback', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'paymentCallback'])->name('banner.payment.callback');
     Route::delete('/banner-promotions/{banner}', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'destroy'])->name('banner-promotions.destroy');
+
+    // Sponsored Products (vendor pays to sponsor a product)
+    Route::get('/sponsored-products', [\App\Http\Controllers\Vendor\VendorSponsoredProductController::class, 'index'])->name('sponsored-products.index');
+    Route::post('/sponsored-products/pay', [\App\Http\Controllers\Vendor\VendorSponsoredProductController::class, 'pay'])->name('sponsored-products.pay');
+    Route::get('/sponsored-products/payment/callback', [\App\Http\Controllers\Vendor\VendorSponsoredProductController::class, 'paymentCallback'])->name('sponsored-products.payment.callback');
+    
+    // Banner Customizer
+    Route::get('/banner-customizer', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'customizer'])->name('banner-customizer.index');
+    Route::post('/banner-customizer/save', [\App\Http\Controllers\Vendor\VendorBannerController::class, 'saveCustomizer'])->name('banner-customizer.save');
     
     // Reviews & Ratings
+    Route::get('/reviews', fn () => redirect()->route('vendor.reviews.product-reviews'))->name('reviews.index');
     Route::get('/reviews/product-reviews', [VendorReviewController::class, 'index'])->name('reviews.product-reviews');
     Route::post('/reviews/{vendorProductReview}/respond', [VendorReviewController::class, 'respond'])->name('reviews.respond');
     Route::post('/reviews/{vendorProductReview}/approve', [VendorReviewController::class, 'approve'])->name('reviews.approve');

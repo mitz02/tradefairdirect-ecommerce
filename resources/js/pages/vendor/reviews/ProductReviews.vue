@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed } from 'vue'
-import { router, useForm } from '@inertiajs/vue3'
+import { Link, router, useForm } from '@inertiajs/vue3'
 import VendorDashboardLayout from "@/components/layout/vendor/VendorDashboardLayout.vue"
 import Card from "@/components/ui/card.vue"
 import CardContent from "@/components/ui/card-content.vue"
@@ -14,7 +14,7 @@ import SelectContent from "@/components/ui/select-content.vue"
 import SelectItem from "@/components/ui/select-item.vue"
 import SelectTrigger from "@/components/ui/select-trigger.vue"
 import SelectValue from "@/components/ui/select-value.vue"
-import { Search, Star, Check, X, Eye } from 'lucide-vue-next'
+import { Search, Star, Check, X, Eye, EyeOff } from 'lucide-vue-next'
 import { toast } from "sonner"
 import ReviewResponseModal from "@/components/reviews/ReviewResponseModal.vue"
 
@@ -72,7 +72,12 @@ const handleHideReview = (id) => {
 }
 
 const handleRespondToReview = (review) => {
-  selectedReview.value = review
+  selectedReview.value = {
+    ...review,
+    reviewerName: review.buyer?.name || 'Anonymous',
+    productName: review.product?.name || 'N/A',
+    date: review.created_at ? new Date(review.created_at).toLocaleDateString() : ''
+  }
   isResponseModalOpen.value = true
 }
 
@@ -204,6 +209,15 @@ const handleSaveResponse = (reviewId, responseText) => {
                       <Check class="h-4 w-4 text-green-600" />
                     </Button>
                     <Button
+                      v-if="review.is_approved"
+                      variant="ghost"
+                      size="sm"
+                      @click="handleHideReview(review.id)"
+                      title="Hide"
+                    >
+                      <EyeOff class="h-4 w-4 text-amber-600" />
+                    </Button>
+                    <Button
                       variant="ghost"
                       size="sm"
                       @click="handleRespondToReview(review)"
@@ -219,6 +233,25 @@ const handleSaveResponse = (reviewId, responseText) => {
         </div>
         <div v-else class="text-center py-12 text-gray-500 dark:text-gray-400">
           <p>No reviews found</p>
+        </div>
+
+        <!-- Pagination -->
+        <div v-if="props.reviews?.links && props.reviews.links.length > 3" class="mt-6 flex justify-center gap-2 flex-wrap">
+          <Link
+            v-for="link in props.reviews.links"
+            :key="link.label"
+            :href="link.url || '#'"
+            @click="(e) => { if (!link.url) e.preventDefault() }"
+            :class="[
+              'px-4 py-2 rounded-lg border text-sm font-medium transition-colors',
+              link.active
+                ? 'bg-primary text-primary-foreground border-primary'
+                : link.url
+                  ? 'bg-background hover:bg-accent border-input'
+                  : 'opacity-50 cursor-not-allowed border-input'
+            ]"
+            v-html="link.label"
+          />
         </div>
       </CardContent>
     </Card>

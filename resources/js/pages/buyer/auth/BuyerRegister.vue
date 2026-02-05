@@ -1,6 +1,6 @@
 <script setup>
 import { useForm } from '@inertiajs/vue3'
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import Card from "@/components/ui/card.vue"
 import CardContent from "@/components/ui/card-content.vue"
 import CardDescription from "@/components/ui/card-description.vue"
@@ -18,6 +18,8 @@ const logoSrc = computed(() => {
   return `${normalized}images/logo2.png`
 })
 
+const redirectFromUrl = () => new URLSearchParams(window.location.search).get('redirect') || ''
+
 const form = useForm({
   name: '',
   email: '',
@@ -25,7 +27,31 @@ const form = useForm({
   password_confirmation: '',
   phone: '',
   referral_code: '',
-  redirect: new URLSearchParams(window.location.search).get('redirect') || '',
+  redirect: redirectFromUrl(),
+})
+
+const redirectQuery = computed(() => {
+  const r = redirectFromUrl()
+  return r ? `?redirect=${encodeURIComponent(r)}` : ''
+})
+
+// Check if redirect URL is a store URL
+const isStoreRedirect = computed(() => {
+  const redirect = redirectFromUrl()
+  return redirect && redirect.includes('/store/')
+})
+
+// Show brief message overlay when coming from store
+const showStoreMessage = ref(false)
+
+onMounted(() => {
+  if (isStoreRedirect.value) {
+    showStoreMessage.value = true
+    // Hide message after 1.5 seconds
+    setTimeout(() => {
+      showStoreMessage.value = false
+    }, 1500)
+  }
 })
 
 const currentStep = ref(1)
@@ -129,6 +155,33 @@ const submit = () => {
 
 <template>
   <div class="min-h-screen flex items-center justify-center relative overflow-hidden px-4 py-8 lg:py-12" style="background: linear-gradient(135deg, #ffb07a 0%, #ff7a62 38%, #ff6a5f 62%, #ff5c57 100%);">
+    <!-- Store redirect message overlay -->
+    <Transition
+      enter-active-class="transition-all duration-300 ease-out"
+      enter-from-class="opacity-0 scale-95"
+      enter-to-class="opacity-100 scale-100"
+      leave-active-class="transition-all duration-200 ease-in"
+      leave-from-class="opacity-100 scale-100"
+      leave-to-class="opacity-0 scale-95"
+    >
+      <div
+        v-if="showStoreMessage"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+      >
+        <div class="bg-white rounded-2xl shadow-2xl p-8 mx-4 max-w-md w-full text-center transform transition-all">
+          <div class="mb-4">
+            <div class="w-16 h-16 bg-gradient-to-r from-orange-500 to-red-500 rounded-full flex items-center justify-center mx-auto mb-4">
+              <svg class="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+              </svg>
+            </div>
+            <h3 class="text-2xl font-bold text-gray-900 mb-2">Please Create an Account</h3>
+            <p class="text-gray-600">You'll be redirected back to the store after registration.</p>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
     <!-- Decorative gradient overlays -->
     <div class="absolute inset-0 pointer-events-none">
       <div class="absolute top-0 right-0 w-96 h-96 bg-white/10 rounded-full blur-3xl -mr-48 -mt-48"></div>
@@ -344,7 +397,7 @@ const submit = () => {
 
                 <Button
                   type="button"
-                  @click="router.visit('/buyer/auth/google')"
+                  @click="router.visit(`/buyer/auth/google${redirectQuery ? '?redirect=' + encodeURIComponent(redirectFromUrl()) : ''}`)"
                   class="w-full mt-4 h-12 bg-white border-2 border-gray-300 text-gray-700 hover:bg-gray-50 hover:border-orange-300 transition-all"
                 >
                   <svg class="h-5 w-5 mr-2" viewBox="0 0 24 24">
@@ -360,7 +413,7 @@ const submit = () => {
               <div class="mt-6 text-center space-y-3">
                 <p class="text-sm text-gray-600">
                   Already have an account?
-                  <Link href="/buyer/login" class="font-bold text-orange-600 hover:text-orange-700 hover:underline ml-1">
+                  <Link :href="`/buyer/login${redirectQuery}`" class="font-bold text-orange-600 hover:text-orange-700 hover:underline ml-1">
                     Sign in here
                   </Link>
                 </p>

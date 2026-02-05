@@ -27,10 +27,25 @@ import { Download, FileText } from 'lucide-vue-next'
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
 
+const formatCurrency = (amount) => {
+  return new Intl.NumberFormat('en-NG', {
+    style: 'currency',
+    currency: 'NGN'
+  }).format(amount || 0)
+}
+
 const props = defineProps({
   invoices: {
     type: Object,
     default: () => ({ data: [] })
+  },
+  totalInvoicesAmount: {
+    type: Number,
+    default: 0
+  },
+  invoicesCount: {
+    type: Number,
+    default: 0
   },
   filters: {
     type: Object,
@@ -109,8 +124,12 @@ const handleDownload = (invoiceId) => {
 
     <Card class="shadow-lg">
       <CardHeader>
-        <CardTitle class="text-gray-900 dark:text-gray-50">Your Financial Documents</CardTitle>
-        <CardDescription>Access and download your invoices and statements.</CardDescription>
+        <div class="flex flex-row items-center justify-between">
+          <div>
+            <CardTitle class="text-gray-900 dark:text-gray-50">Your Financial Documents</CardTitle>
+            <CardDescription>Access and download your invoices and statements. {{ invoicesCount }} invoice(s) · {{ formatCurrency(totalInvoicesAmount) }} total</CardDescription>
+          </div>
+        </div>
       </CardHeader>
       <CardContent>
         <!-- Filters -->
@@ -176,7 +195,7 @@ const handleDownload = (invoiceId) => {
                   </TableCell>
                   <TableCell>{{ new Date(invoice.invoice_date).toLocaleDateString() }}</TableCell>
                   <TableCell>{{ invoice.due_date ? new Date(invoice.due_date).toLocaleDateString() : 'N/A' }}</TableCell>
-                  <TableCell class="font-semibold">${{ parseFloat(invoice.total || 0).toFixed(2) }}</TableCell>
+                  <TableCell class="font-semibold">{{ formatCurrency(invoice.total || 0) }}</TableCell>
                   <TableCell>
                     <Badge :class="cn('text-xs', getStatusBadgeClass(invoice.status))">
                       {{ invoice.status }}

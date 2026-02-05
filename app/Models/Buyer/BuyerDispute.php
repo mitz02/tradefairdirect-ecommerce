@@ -22,11 +22,15 @@ class BuyerDispute extends Model
         'evidence',
         'status',
         'resolution_notes',
+        'refund_amount',
+        'resolution_type',
+        'resolved_by',
         'resolved_at',
     ];
 
     protected $casts = [
         'evidence' => 'array',
+        'refund_amount' => 'decimal:2',
         'resolved_at' => 'datetime',
     ];
 
@@ -43,5 +47,10 @@ class BuyerDispute extends Model
     public function vendor(): BelongsTo
     {
         return $this->belongsTo(Vendor::class);
+    }
+
+    public function resolvedByAdmin(): BelongsTo
+    {
+        return $this->belongsTo(\App\Models\Admin::class, 'resolved_by');
     }
 }

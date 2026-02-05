@@ -4,7 +4,10 @@ namespace App\Http\Controllers\Buyer;
 
 use App\Http\Controllers\Controller;
 use App\Models\Buyer\BuyerOrder;
+use App\Models\VendorOrder;
+use App\Models\VendorReturnRequest;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -13,12 +16,12 @@ class BuyerOrderController extends Controller
     /**
      * Display a listing of buyer orders
      */
-    public function index(Request $request): Response
+    public function index(Request $request)
     {
         $buyer = auth()->user();
         
         $query = $buyer->buyerOrders()
-            ->with(['vendor', 'items.product', 'logisticsProvider'])
+            ->with(['vendor', 'items.product'])
             ->latest();
 
         // Filter by status
@@ -26,11 +29,19 @@ class BuyerOrderController extends Controller
             $query->where('status', $request->status);
         }
 
+        if ($request->wantsJson()) {
+            $limit = (int) $request->get('limit', 20);
+            $orders = $query->limit($limit)->get();
+            return response()->json(['orders' => $orders]);
+        }
+
         $orders = $query->paginate(15);
+        $walletBalance = $buyer->wallet_balance ?? 0;
 
         return Inertia::render('buyer/orders/Index', [
             'orders' => $orders,
             'filters' => $request->only(['status']),
+            'walletBalance' => (float) $walletBalance,
         ]);
     }
 
@@ -53,15 +64,10 @@ class BuyerOrderController extends Controller
             'messages',
             'ratings',
             'disputes',
-            'logisticsProvider',
+            'returnRequests',
         ]);
 
-        // Check if logistics order exists
-        $logisticsOrder = \App\Models\Logistics\LogisticsOrder::where('buyer_order_id', $buyerOrder->id)
-            ->with('logisticsUser.user')
-            ->first();
-
-        // Get existing ratings
+        // Get existing ratings (vendor only - logistics removed)
         $existingRatings = $buyerOrder->ratings()
             ->where('buyer_id', $buyer->id)
             ->get()
@@ -77,7 +83,6 @@ class BuyerOrderController extends Controller
         $orderData = $buyerOrder->toArray();
         $orderData['existing_ratings'] = [
             'vendor' => $existingRatings->get('vendor'),
-            'logistics' => $existingRatings->get('logistics'),
         ];
         
         // Add existing product reviews to order items
@@ -89,9 +94,11 @@ class BuyerOrderController extends Controller
             }
         }
 
+        $walletBalance = $buyer->wallet_balance ?? 0;
+
         return Inertia::render('buyer/orders/Show', [
             'order' => $orderData,
-            'logisticsOrder' => $logisticsOrder,
+            'walletBalance' => (float) $walletBalance,
         ]);
     }
 
@@ -120,50 +127,6 @@ class BuyerOrderController extends Controller
             'status' => 'completed',
         ]);
 
-        // Release logistics payment if logistics order exists
-        $logisticsOrder = \App\Models\Logistics\LogisticsOrder::where('buyer_order_id', $buyerOrder->id)
-            ->where('payment_status', 'paid')
-            ->first();
-
-        if ($logisticsOrder && $logisticsOrder->logistics_earnings > 0) {
-            $logistics = $logisticsOrder->logisticsUser;
-            
-            // Move from pending to withdrawable
-            $logistics->decrement('pending_balance', $logisticsOrder->logistics_earnings);
-            $logistics->increment('withdrawable_balance', $logisticsOrder->logistics_earnings);
-            $logistics->increment('wallet_balance', $logisticsOrder->logistics_earnings);
-            
-            // Update transaction status
-            $transaction = \App\Models\Logistics\LogisticsWalletTransaction::where('logistics_order_id', $logisticsOrder->id)
-                ->where('status', 'pending')
-                ->first();
-            
-            if ($transaction) {
-                $transaction->update([
-                    'status' => 'completed',
-                    'processed_at' => now(),
-                    'balance_before' => $logistics->withdrawable_balance - $logisticsOrder->logistics_earnings,
-                    'balance_after' => $logistics->withdrawable_balance,
-                ]);
-            }
-            
-            // Update logistics order payment status
-            $logisticsOrder->update([
-                'payment_status' => 'released',
-                'completed_at' => now(),
-            ]);
-            
-            // Create notification for logistics
-            \App\Models\Logistics\LogisticsNotification::create([
-                'logistics_user_id' => $logistics->id,
-                'logistics_order_id' => $logisticsOrder->id,
-                'type' => 'payment_released',
-                'title' => 'Payment Released',
-                'message' => 'Payment of ₦' . number_format($logisticsOrder->logistics_earnings, 2) . ' has been released for order #' . $logisticsOrder->order_number,
-                'is_read' => false,
-            ]);
-        }
-
         // Create notification
         \App\Models\Buyer\BuyerNotification::create([
             'buyer_id' => $buyer->id,
@@ -173,7 +136,7 @@ class BuyerOrderController extends Controller
             'action_url' => "/buyer/orders/{$buyerOrder->id}",
         ]);
 
-        return back()->with('success', 'Delivery confirmed successfully. Logistics payment has been released.');
+        return back()->with('success', 'Delivery confirmed successfully.');
     }
 
     /**
@@ -188,15 +151,90 @@ class BuyerOrderController extends Controller
             abort(403);
         }
 
+    /**
+     * Create a return/refund request for a delivered order
+     */
+    public function storeReturnRequest($order, Request $request)
+    {
+        $buyer = auth()->user();
+        $buyerOrder = BuyerOrder::findOrFail($order);
+
+        if ($buyerOrder->buyer_id !== $buyer->id) {
+            abort(403);
+        }
+
+        if (!in_array($buyerOrder->status, ['delivered', 'completed'])) {
+            return back()->withErrors(['order' => 'Return requests can only be made for delivered or completed orders.']);
+        }
+
+        if ($buyerOrder->payment_status !== 'paid') {
+            return back()->withErrors(['payment' => 'Order must be paid to request a return.']);
+        }
+
+        $validated = $request->validate([
+            'reason' => 'required|string|max:2000',
+            'amount' => 'required|numeric|min:0|max:' . (float) $buyerOrder->total,
+        ]);
+
+        $vendorOrder = VendorOrder::where('buyer_order_id', $buyerOrder->id)->first();
+        if (!$vendorOrder) {
+            return back()->withErrors(['order' => 'Vendor order not found.']);
+        }
+
+        // Check for existing pending return
+        $existing = $buyerOrder->returnRequests()->whereIn('status', ['pending', 'approved'])->exists();
+        if ($existing) {
+            return back()->withErrors(['return' => 'You already have a pending return request for this order.']);
+        }
+
+        $requestNumber = 'RET-' . strtoupper(Str::random(10));
+        $customerName = $buyerOrder->getCustomerName() ?? $buyer->name ?? 'Customer';
+
+        VendorReturnRequest::create([
+            'vendor_id' => $buyerOrder->vendor_id,
+            'order_id' => $vendorOrder->id,
+            'buyer_id' => $buyer->id,
+            'buyer_order_id' => $buyerOrder->id,
+            'request_number' => $requestNumber,
+            'customer_name' => $customerName,
+            'reason' => $validated['reason'],
+            'amount' => $validated['amount'],
+            'status' => 'pending',
+            'requested_at' => now(),
+        ]);
+
+        \App\Models\Buyer\BuyerNotification::create([
+            'buyer_id' => $buyer->id,
+            'type' => 'return_request_created',
+            'title' => 'Return Request Submitted',
+            'message' => "Your return request #{$requestNumber} has been submitted and is under review.",
+            'action_url' => "/buyer/orders/{$buyerOrder->id}",
+        ]);
+
+        return back()->with('success', 'Return request submitted successfully.');
+    }
+
+    /**
+     * Track order
+     */
+    public function track($order)
+    {
+        $buyer = auth()->user();
+        $buyerOrder = BuyerOrder::findOrFail($order);
+
+        if ($buyerOrder->buyer_id !== $buyer->id) {
+            abort(403);
+        }
+
         return response()->json([
             'order' => $buyerOrder->only(['id', 'order_number', 'status', 'created_at']),
             'tracking' => [
                 'current_status' => $buyerOrder->status,
                 'status_history' => [
                     ['status' => 'pending', 'timestamp' => $buyerOrder->created_at, 'completed' => true],
-                    ['status' => 'processing', 'timestamp' => null, 'completed' => in_array($buyerOrder->status, ['processing', 'picked', 'in_transit', 'delivered', 'completed'])],
-                    ['status' => 'picked', 'timestamp' => null, 'completed' => in_array($buyerOrder->status, ['picked', 'in_transit', 'delivered', 'completed'])],
-                    ['status' => 'in_transit', 'timestamp' => null, 'completed' => in_array($buyerOrder->status, ['in_transit', 'delivered', 'completed'])],
+                    ['status' => 'processing', 'timestamp' => null, 'completed' => in_array($buyerOrder->status, ['processing', 'picked', 'shipped', 'delivered', 'completed'])],
+                    ['status' => 'picked', 'timestamp' => null, 'completed' => in_array($buyerOrder->status, ['picked', 'shipped', 'delivered', 'completed'])],
+                    ['status' => 'shipped', 'timestamp' => null, 'completed' => in_array($buyerOrder->status, ['shipped', 'delivered', 'completed'])],
                     ['status' => 'delivered', 'timestamp' => $buyerOrder->delivered_at, 'completed' => in_array($buyerOrder->status, ['delivered', 'completed'])],
                     ['status' => 'completed', 'timestamp' => null, 'completed' => $buyerOrder->status === 'completed'],
                 ],

@@ -14,7 +14,7 @@ import DialogTitle from "@/components/ui/dialog-title.vue"
 import DialogDescription from "@/components/ui/dialog-description.vue"
 import DialogFooter from "@/components/ui/dialog-footer.vue"
 import { router, useForm } from '@inertiajs/vue3'
-import { ShoppingBag, Package, CheckCircle, Wallet, MessageSquare, Bell, Briefcase, FileText, DollarSign, MapPin, Clock, Upload, X, AlertCircle, TrendingUp, TrendingDown, ArrowUpRight, ArrowDownRight, Star, CreditCard } from 'lucide-vue-next'
+import { ShoppingBag, Package, CheckCircle, Wallet, MessageSquare, Bell, Briefcase, DollarSign, MapPin, Clock, TrendingUp, TrendingDown, ArrowUpRight, ArrowDownRight, Star, CreditCard } from 'lucide-vue-next'
 import { ref, computed } from 'vue'
 import { toast } from 'vue-sonner'
 
@@ -34,31 +34,7 @@ const props = defineProps({
   availableJobs: {
     type: Array,
     default: () => []
-  },
-  uploadedFiles: {
-    type: Array,
-    default: () => []
-  },
-  uploadedFilesCount: {
-    type: Number,
-    default: 0
-  },
-  maxFiles: {
-    type: Number,
-    default: 5
-  },
-  allowedTypes: {
-    type: Array,
-    default: () => ['pdf', 'doc', 'docx', 'txt']
   }
-})
-
-const showUploadForm = ref(false)
-const fileInput = ref(null)
-
-const uploadForm = useForm({
-  title: '',
-  file: null,
 })
 
 const formatCurrency = (amount) => {
@@ -67,42 +43,6 @@ const formatCurrency = (amount) => {
     currency: 'NGN'
   }).format(amount)
 }
-
-const formatFileSize = (bytes) => {
-  if (bytes === 0) return '0 Bytes'
-  const k = 1024
-  const sizes = ['Bytes', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i]
-}
-
-const handleFileSelect = (event) => {
-  const file = event.target.files[0]
-  if (file) {
-    uploadForm.file = file
-    if (!uploadForm.title) {
-      uploadForm.title = file.name.replace(/\.[^/.]+$/, '')
-    }
-  }
-}
-
-const uploadFile = () => {
-  if (!uploadForm.file) {
-    alert('Please select a file to upload.')
-    return
-  }
-
-  uploadForm.post('/buyer/files', {
-    forceFormData: true,
-    preserveScroll: true,
-    onSuccess: () => {
-      uploadForm.reset()
-      showUploadForm.value = false
-    }
-  })
-}
-
-const canUploadMore = props.uploadedFilesCount < props.maxFiles
 
 // Payment state
 const showPaymentDialog = ref(false)
@@ -718,135 +658,6 @@ const getTrendIcon = (trend) => {
               </Button>
             </div>
           </div>
-        </CardContent>
-      </Card>
-
-      <!-- Documents Section -->
-      <Card class="mb-4 sm:mb-6 border border-orange-100 dark:border-gray-700 shadow-md bg-gradient-to-br from-white via-orange-50/20 to-red-50/20 dark:from-gray-800 dark:via-gray-800 dark:to-gray-800 rounded-lg">
-        <CardHeader class="pb-3 pt-4 px-4">
-          <div class="flex justify-between items-center">
-            <CardTitle class="text-gray-900 dark:text-gray-50 font-bold text-base">My Documents for Job Applications</CardTitle>
-            <Button size="sm" @click="router.visit('/buyer/files')" class="text-xs bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white border-0 shadow-sm px-3 py-1.5 h-7">
-              Manage All Files
-              <ArrowUpRight class="h-3 w-3 ml-1" />
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent class="px-4 pb-4">
-          <!-- Upload Status -->
-          <div class="flex items-center justify-between p-3 border border-orange-200 dark:border-gray-700 rounded-lg mb-3 bg-gradient-to-r from-orange-50 via-orange-100 to-red-50 dark:from-gray-700 dark:via-gray-700 dark:to-gray-700 shadow-sm">
-            <div class="flex items-center gap-3">
-              <div class="h-10 w-10 rounded-lg bg-gradient-to-br from-orange-500 to-red-500 flex items-center justify-center shadow-md">
-                <FileText class="h-5 w-5 text-white" />
-              </div>
-              <div>
-                <p class="font-bold text-sm text-gray-900 dark:text-gray-50">Uploaded Documents</p>
-                <p class="text-xs text-gray-600 dark:text-gray-400 font-semibold">
-                  {{ uploadedFilesCount }} / {{ maxFiles }} files uploaded
-                </p>
-              </div>
-            </div>
-            <Button 
-              class="text-xs bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white border-0 shadow-sm px-3 py-1.5 h-7"
-              @click="showUploadForm = !showUploadForm"
-              :disabled="!canUploadMore"
-            >
-              <Upload class="h-3.5 w-3.5 mr-1.5" />
-              {{ showUploadForm ? 'Cancel' : 'Upload' }}
-            </Button>
-          </div>
-
-          <!-- Upload Limit Warning -->
-          <div v-if="!canUploadMore" class="mb-3 p-3 border border-orange-200 dark:border-orange-700 bg-gradient-to-r from-orange-50 to-red-50 dark:from-orange-900/20 dark:to-red-900/20 rounded-lg shadow-sm">
-            <div class="flex items-start gap-2.5">
-              <AlertCircle class="h-4 w-4 text-orange-600 dark:text-orange-400 mt-0.5 flex-shrink-0" />
-              <p class="text-xs text-orange-800 dark:text-orange-200 font-semibold">
-                You have reached the maximum limit of {{ maxFiles }} files. Please delete an existing file to upload a new one.
-              </p>
-            </div>
-          </div>
-
-          <!-- Upload Form -->
-          <div v-if="showUploadForm && canUploadMore" class="mb-3 p-3 border border-orange-100 dark:border-gray-700 rounded-lg bg-gradient-to-br from-orange-50/50 to-red-50/50 dark:from-gray-700 dark:to-gray-700">
-            <form @submit.prevent="uploadFile" class="space-y-3">
-              <div>
-                <Label for="doc-title">Document Title *</Label>
-                <Input
-                  id="doc-title"
-                  v-model="uploadForm.title"
-                  placeholder="e.g., Resume, CV, Certificate"
-                  required
-                  class="mt-1"
-                />
-                <p v-if="uploadForm.errors.title" class="text-sm text-red-500 mt-1">{{ uploadForm.errors.title }}</p>
-              </div>
-
-              <div>
-                <Label for="doc-file">Select File *</Label>
-                <Input
-                  id="doc-file"
-                  ref="fileInput"
-                  type="file"
-                  @change="handleFileSelect"
-                  :accept="allowedTypes.map(t => `.${t}`).join(',')"
-                  required
-                  class="mt-1"
-                />
-                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                  Allowed types: {{ allowedTypes.join(', ') }}. Max size: 10MB
-                </p>
-                <p v-if="uploadForm.errors.file" class="text-sm text-red-500 mt-1">{{ uploadForm.errors.file }}</p>
-              </div>
-
-              <div class="flex gap-2 justify-end">
-                <Button 
-                  type="submit" 
-                  class="text-xs bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white border-0 shadow-sm px-3 py-1.5 h-7"
-                  :disabled="uploadForm.processing || !uploadForm.file"
-                >
-                  <Upload class="h-3.5 w-3.5 mr-1.5" />
-                  Upload
-                </Button>
-              </div>
-            </form>
-          </div>
-
-          <!-- Recent Files List -->
-          <div v-if="uploadedFiles.length > 0" class="space-y-2">
-            <h4 class="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-2">Recent Documents</h4>
-            <div class="space-y-2">
-              <div 
-                v-for="file in uploadedFiles" 
-                :key="file.id"
-                class="flex items-center justify-between p-2.5 border border-orange-100 dark:border-gray-700 rounded-lg hover:bg-gradient-to-r hover:from-orange-50 hover:to-red-50 dark:hover:from-gray-700 dark:hover:to-gray-700 transition-all hover:shadow-sm hover:border-orange-200 dark:hover:border-gray-600"
-              >
-                <div class="flex items-center gap-3 flex-1 min-w-0">
-                  <div class="h-8 w-8 rounded-lg bg-gradient-to-br from-orange-100 to-red-100 dark:from-orange-900/30 dark:to-red-900/30 flex items-center justify-center flex-shrink-0 border border-orange-200 dark:border-orange-700">
-                    <FileText class="h-4 w-4 text-orange-600 dark:text-orange-400" />
-                  </div>
-                  <div class="flex-1 min-w-0">
-                    <p class="font-bold text-xs text-gray-900 dark:text-gray-50 truncate">{{ file.title }}</p>
-                    <p class="text-xs text-gray-600 dark:text-gray-400 font-semibold">{{ formatFileSize(file.file_size) }} • {{ file.file_type.toUpperCase() }}</p>
-                  </div>
-                </div>
-                <Button 
-                  size="sm"
-                  @click="router.visit('/buyer/files')"
-                  class="text-xs ml-3 flex-shrink-0 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white border-0 shadow-sm px-2.5 py-1 h-6"
-                >
-                  View
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          <div v-else class="text-center py-6 text-gray-500 dark:text-gray-400">
-            <p class="text-xs font-semibold dark:text-gray-300">No documents uploaded yet. Upload your first document above.</p>
-          </div>
-
-          <p class="text-xs text-gray-600 dark:text-gray-400 mt-3 font-medium">
-            Manage your documents here. You can upload documents directly when applying for jobs, or manage them here for future use.
-          </p>
         </CardContent>
       </Card>
 

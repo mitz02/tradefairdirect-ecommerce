@@ -64,6 +64,71 @@ class VendorBannerController extends Controller
             ->get()
             ->groupBy(fn ($banner) => $banner->bannerSlot->code ?? 'UNKNOWN');
 
+        // Get current homepage hero slides and side banners (same logic as HomeController)
+        $currentHeroSlides = collect([]);
+        $currentHeroSideBanners = collect([]);
+        
+        try {
+            $slotCodes = \App\Models\BannerSlot::where('is_active', true)->pluck('id', 'code');
+            $mainSlotId = $slotCodes['HERO_MAIN_SLIDER'] ?? null;
+            $sideTopSlotId = $slotCodes['HERO_SIDE_TOP'] ?? null;
+            $sideBottomSlotId = $slotCodes['HERO_SIDE_BOTTOM'] ?? null;
+
+            if ($mainSlotId) {
+                $currentHeroSlides = VendorBanner::with('bannerSlot')
+                    ->active()
+                    ->where('banner_slot_id', $mainSlotId)
+                    ->orderByRaw('CASE WHEN starts_at IS NOT NULL THEN starts_at ELSE created_at END DESC')
+                    ->orderBy('created_at', 'desc')
+                    ->get()
+                    ->map(function ($banner) {
+                        return [
+                            'id' => $banner->id,
+                            'desktop_image' => $banner->desktop_image,
+                            'mobile_image' => $banner->mobile_image,
+                            'title' => $banner->title,
+                            'subtitle' => $banner->subtitle,
+                            'discount' => $banner->discount,
+                            'button_text' => $banner->button_text,
+                            'button_link' => $banner->button_link,
+                            'vendor_id' => $banner->vendor_id,
+                        ];
+                    });
+            }
+
+            $sideTopBanner = $sideTopSlotId
+                ? VendorBanner::active()
+                    ->where('banner_slot_id', $sideTopSlotId)
+                    ->orderByRaw('CASE WHEN starts_at IS NOT NULL THEN starts_at ELSE created_at END DESC')
+                    ->orderBy('created_at', 'desc')
+                    ->first()
+                : null;
+            $sideBottomBanner = $sideBottomSlotId
+                ? VendorBanner::active()
+                    ->where('banner_slot_id', $sideBottomSlotId)
+                    ->orderByRaw('CASE WHEN starts_at IS NOT NULL THEN starts_at ELSE created_at END DESC')
+                    ->orderBy('created_at', 'desc')
+                    ->first()
+                : null;
+
+            $currentHeroSideBanners = collect([$sideTopBanner, $sideBottomBanner])
+                ->filter()
+                ->map(function ($banner) {
+                    return [
+                        'id' => $banner->id,
+                        'desktop_image' => $banner->desktop_image,
+                        'title' => $banner->title,
+                        'subtitle' => $banner->subtitle,
+                        'button_text' => $banner->button_text,
+                        'button_link' => $banner->button_link,
+                        'slot_code' => $banner->bannerSlot->code ?? null,
+                        'vendor_id' => $banner->vendor_id,
+                    ];
+                });
+        } catch (\Exception $e) {
+            // Skip if there's an error
+        }
+
         $products = VendorProduct::where('vendor_id', $vendor->id)
             ->select('id', 'name', 'slug')
             ->orderBy('name')
@@ -73,6 +138,8 @@ class VendorBannerController extends Controller
             'slots' => $slots,
             'banners' => $banners,
             'activeSlotBanners' => $activeSlotBanners,
+            'currentHeroSlides' => $currentHeroSlides,
+            'currentHeroSideBanners' => $currentHeroSideBanners,
             'products' => $products,
             'wallet_balance' => (float) ($vendor->wallet_balance ?? 0),
         ]);
@@ -105,7 +172,8 @@ class VendorBannerController extends Controller
             'button_link' => 'nullable|string|max:500',
             'desktop_image' => 'required|image|mimes:jpeg,png,jpg,webp|max:5120',
             'mobile_image' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:5120',
-            'payment_method' => 'required|string|in:wallet,stripe,flutterwave',
+            'payment_method' => 'nullable|string|in:wallet,stripe,flutterwave',
+            'pay_later' => 'nullable|boolean',
         ]);
 
         $slot = BannerSlot::findOrFail($validated['banner_slot_id']);
@@ -145,12 +213,10 @@ class VendorBannerController extends Controller
         ], 'desktop_image');
 
         if ($mobileImage) {
-            $this->validateImageDimensions($mobileImage, [
-                $slot->mobile_width_min,
-                $slot->mobile_width_max,
-                $slot->mobile_height_min,
-                $slot->mobile_height_max,
-            ], 'mobile_image');
+            $mobileBounds = ($slot->code ?? '') === 'HERO_MAIN_SLIDER'
+                ? [380, 380, 550, 550]
+                : [$slot->mobile_width_min, $slot->mobile_width_max, $slot->mobile_height_min, $slot->mobile_height_max];
+            $this->validateImageDimensions($mobileImage, $mobileBounds, 'mobile_image');
         }
 
         $desktopPath = $desktopImage->store('vendor-banners', 'public');
@@ -164,7 +230,18 @@ class VendorBannerController extends Controller
             $buttonLink = '/products/' . $product->slug;
         }
 
-        // Create banner first with pending payment status
+        // Check if vendor has customizer config and link it to this banner
+        $vendorSettings = $vendor->settings ?? [];
+        $customizerConfig = $vendorSettings['hero_banner_config'] ?? null;
+        $bannerSettings = [];
+        if ($customizerConfig && is_array($customizerConfig)) {
+            $bannerSettings['hero_banner_config'] = $customizerConfig;
+        }
+
+        $payLater = !empty($validated['pay_later']) || empty($validated['payment_method']);
+        $paymentMethod = $validated['payment_method'] ?? null;
+
+        // Create banner; unpaid if pay_later or no payment_method (shows in Your Banner Submissions until vendor pays)
         $banner = VendorBanner::create([
             'vendor_id' => $vendor->id,
             'banner_slot_id' => $slot->id,
@@ -182,13 +259,17 @@ class VendorBannerController extends Controller
             'starts_at' => $startsAt,
             'ends_at' => $endsAt,
             'status' => 'pending',
-            'payment_status' => 'pending',
-            'payment_method' => $validated['payment_method'],
+            'payment_status' => $payLater ? 'unpaid' : 'pending',
+            'payment_method' => $paymentMethod ?? 'wallet',
+            'settings' => $bannerSettings,
         ]);
 
+        if ($payLater) {
+            return redirect()->route('vendor.banner-promotions.index')
+                ->with('success', 'Banner added to your submissions. Pay the slot amount to send it for admin approval.');
+        }
+
         // Initialize payment based on selected method
-        $paymentMethod = $validated['payment_method'];
-        
         if ($paymentMethod === 'wallet') {
             return $this->processWalletPayment($banner, $pricing, $vendor);
         } elseif ($paymentMethod === 'stripe') {
@@ -254,6 +335,63 @@ class VendorBannerController extends Controller
         return back()->with('success', 'Banner updated successfully. You can now resubmit it.');
     }
 
+    /**
+     * Pay for an unpaid banner submission. Vendor picks duration (admin-set pricings); price auto-applies. After payment, admin can approve/reject.
+     */
+    public function pay(Request $request, VendorBanner $banner)
+    {
+        $user = auth()->user();
+        $vendor = $user->vendor;
+        if (!$vendor || $banner->vendor_id !== $vendor->id) {
+            abort(403);
+        }
+        if ($banner->payment_status !== 'unpaid') {
+            return back()->withErrors(['error' => 'This banner has already been paid or is not eligible for payment.']);
+        }
+
+        $validated = $request->validate([
+            'payment_method' => 'required|string|in:wallet,stripe,flutterwave',
+            'pricing_id' => 'nullable|exists:banner_slot_pricings,id',
+        ]);
+
+        $pricing = null;
+        if (!empty($validated['pricing_id'])) {
+            $pricing = BannerSlotPricing::where('id', $validated['pricing_id'])
+                ->where('banner_slot_id', $banner->banner_slot_id)
+                ->where('is_active', true)
+                ->first();
+        }
+        if (!$pricing) {
+            $pricing = BannerSlotPricing::where('banner_slot_id', $banner->banner_slot_id)
+                ->where('duration_days', $banner->duration_days)
+                ->where('is_active', true)
+                ->first();
+        }
+        if (!$pricing) {
+            $pricing = $banner->bannerSlot->pricings()->where('is_active', true)->orderBy('duration_days')->first();
+        }
+        if (!$pricing) {
+            return back()->withErrors(['error' => 'No pricing found for this slot. Please contact support.']);
+        }
+
+        // Update banner with chosen duration and price (admin sees these after payment)
+        // Do not set starts_at/ends_at here for Stripe/Flutterwave – set on successful callback so we don't leave dates set if payment fails
+        $banner->update([
+            'payment_method' => $validated['payment_method'],
+            'duration_days' => $pricing->duration_days,
+            'price' => $pricing->price,
+        ]);
+
+        $paymentMethod = $validated['payment_method'];
+        if ($paymentMethod === 'wallet') {
+            return $this->processWalletPayment($banner, $pricing, $vendor);
+        } elseif ($paymentMethod === 'stripe') {
+            return $this->initializeStripePayment($request, $banner, $pricing, $user);
+        } else {
+            return $this->initializeFlutterwavePayment($request, $banner, $pricing, $user);
+        }
+    }
+
     public function resubmit(Request $request, VendorBanner $banner)
     {
         $user = auth()->user();
@@ -272,7 +410,16 @@ class VendorBannerController extends Controller
         ]);
 
         $paymentMethod = $validated['payment_method'];
-        $pricing = BannerSlotPricing::find($banner->banner_slot_id);
+        $pricing = BannerSlotPricing::where('banner_slot_id', $banner->banner_slot_id)
+            ->where('duration_days', $banner->duration_days)
+            ->where('is_active', true)
+            ->first();
+        if (!$pricing) {
+            $pricing = $banner->bannerSlot->pricings()->where('is_active', true)->orderBy('duration_days')->first();
+        }
+        if (!$pricing) {
+            return back()->withErrors(['error' => 'No pricing found for this slot.']);
+        }
 
         // Reset banner status and payment status
         $banner->update([
@@ -294,15 +441,18 @@ class VendorBannerController extends Controller
 
     private function processWalletPayment(VendorBanner $banner, $pricing, $vendor)
     {
-        $requiredAmount = $pricing->price ?? $banner->price;
+        $requiredAmount = (float) ($pricing->price ?? $banner->price ?? 0);
         $currentBalance = (float) ($vendor->wallet_balance ?? 0);
 
         if ($currentBalance < $requiredAmount) {
-            // Insufficient balance - redirect to payment gateway selection
             return back()->withErrors([
                 'payment' => 'Insufficient wallet balance. Your balance is ₦' . number_format($currentBalance, 2) . ' but you need ₦' . number_format($requiredAmount, 2) . '. Please use Stripe or Flutterwave payment method.'
             ]);
         }
+
+        $durationDays = (int) ($pricing->duration_days ?? $banner->duration_days ?? 30);
+        $startsAt = Carbon::now();
+        $endsAt = $startsAt->copy()->addDays($durationDays);
 
         // Deduct from wallet
         $newBalance = $currentBalance - $requiredAmount;
@@ -310,14 +460,17 @@ class VendorBannerController extends Controller
             'wallet_balance' => $newBalance,
         ]);
 
-        // Update banner payment status
-        $banner->update([
+        // Mark banner as paid and set run dates (same as admin approval timing)
+        VendorBanner::where('id', $banner->id)->update([
             'payment_status' => 'paid',
             'transaction_id' => 'WALLET-' . $banner->id . '-' . time(),
+            'starts_at' => $startsAt,
+            'ends_at' => $endsAt,
         ]);
 
         \Log::info('Banner payment processed from vendor wallet', [
             'banner_id' => $banner->id,
+            'banner_slot_id' => $banner->banner_slot_id,
             'vendor_id' => $vendor->id,
             'amount' => $requiredAmount,
             'previous_balance' => $currentBalance,
@@ -334,34 +487,21 @@ class VendorBannerController extends Controller
         $stripePublishableKey = PaymentGatewayService::getStripePublishableKey();
         
         if (empty($stripeSecretKey) || empty($stripePublishableKey)) {
-            // Clean up banner if payment initialization fails
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-            
             return back()->withErrors([
                 'payment' => 'Stripe payment is not configured. Please configure Stripe keys in Admin Settings > Payment Settings or use Flutterwave payment method.'
             ]);
         }
-        
+
         Stripe::setApiKey($stripeSecretKey);
-        
+
         $txRef = 'STRIPE-BANNER-' . $banner->id . '-' . strtoupper(Str::random(12)) . '-' . time();
-        
+
         // Convert NGN to USD for Stripe payment
         $exchangeRate = PaymentGatewayService::getStripeExchangeRate();
         $totalInUSD = $pricing->price / $exchangeRate;
         $totalInCents = round($totalInUSD * 100);
-        
+
         if ($totalInCents < 50) {
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-            
             return back()->withErrors([
                 'payment' => 'Payment amount is too small. Minimum charge is $0.50 USD.'
             ]);
@@ -405,21 +545,9 @@ class VendorBannerController extends Controller
             throw new \Exception('Failed to create Stripe checkout session.');
         } catch (ApiErrorException $e) {
             \Log::error('Stripe banner payment initialization error: ' . $e->getMessage());
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-            
             return back()->withErrors(['payment' => 'Payment initialization failed: ' . $e->getMessage()]);
         } catch (\Exception $e) {
             \Log::error('Stripe banner payment initialization error: ' . $e->getMessage());
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-            
             return back()->withErrors(['payment' => 'Payment initialization failed. Please try again.']);
         }
     }
@@ -430,13 +558,6 @@ class VendorBannerController extends Controller
         $publicKey = PaymentGatewayService::getFlutterwavePublicKey();
 
         if (empty($secretKey) || empty($publicKey)) {
-            // Clean up banner if payment initialization fails
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-            
             return back()->withErrors([
                 'payment' => 'Flutterwave payment is not configured. Please contact support or use Stripe payment method.'
             ]);
@@ -495,34 +616,14 @@ class VendorBannerController extends Controller
                         
                         return back()->withErrors(['payment' => 'Payment link not received from Flutterwave. Please try again.']);
                     }
-                } else {
-                    $errorMsg = $result['message'] ?? 'Failed to initialize payment. Please try again.';
-                    Storage::disk('public')->delete($banner->desktop_image);
-                    if ($banner->mobile_image) {
-                        Storage::disk('public')->delete($banner->mobile_image);
-                    }
-                    $banner->delete();
-                    
-                    return back()->withErrors(['payment' => $errorMsg]);
                 }
-            } else {
-                $errorMsg = $result['message'] ?? 'Payment initialization failed. Please try again.';
-                Storage::disk('public')->delete($banner->desktop_image);
-                if ($banner->mobile_image) {
-                    Storage::disk('public')->delete($banner->mobile_image);
-                }
-                $banner->delete();
-                
+                $errorMsg = $result['message'] ?? 'Failed to initialize payment. Please try again.';
                 return back()->withErrors(['payment' => $errorMsg]);
             }
+            $errorMsg = $result['message'] ?? 'Payment initialization failed. Please try again.';
+            return back()->withErrors(['payment' => $errorMsg]);
         } catch (\Exception $e) {
             \Log::error('Flutterwave banner payment initialization error: ' . $e->getMessage());
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-            
             return back()->withErrors(['payment' => 'Payment initialization failed: ' . $e->getMessage()]);
         }
     }
@@ -605,34 +706,25 @@ class VendorBannerController extends Controller
             $session = Session::retrieve($sessionId);
 
             if ($session->payment_status === 'paid') {
-                $banner->update([
+                $durationDays = (int) ($banner->duration_days ?? 30);
+                $startsAt = Carbon::now();
+                $endsAt = $startsAt->copy()->addDays($durationDays);
+                VendorBanner::where('id', $banner->id)->update([
                     'payment_status' => 'paid',
                     'transaction_id' => $session->id,
+                    'starts_at' => $startsAt,
+                    'ends_at' => $endsAt,
                 ]);
 
                 return redirect()->route('vendor.banner-promotions.index')
                     ->with('success', 'Payment successful! Your banner submission is now pending admin approval.');
             } else {
-                // Payment not successful - delete banner and images
-                Storage::disk('public')->delete($banner->desktop_image);
-                if ($banner->mobile_image) {
-                    Storage::disk('public')->delete($banner->mobile_image);
-                }
-                $banner->delete();
-
+                // Payment not successful – keep unpaid banner so vendor can retry
                 return redirect()->route('vendor.banner-promotions.index')
                     ->withErrors(['payment' => 'Payment was not successful. Please try again.']);
             }
         } catch (\Exception $e) {
             \Log::error('Stripe banner payment callback error: ' . $e->getMessage());
-            
-            // Clean up on error
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-
             return redirect()->route('vendor.banner-promotions.index')
                 ->withErrors(['payment' => 'Payment verification failed. Please contact support if payment was deducted.']);
         }
@@ -645,13 +737,6 @@ class VendorBannerController extends Controller
         $status = $request->query('status');
 
         if (!$txRef) {
-            // Clean up on error
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-            
             return redirect()->route('vendor.banner-promotions.index')
                 ->withErrors(['payment' => 'Invalid payment reference.']);
         }
@@ -672,48 +757,30 @@ class VendorBannerController extends Controller
                 isset($result['data']['status']) && 
                 $result['data']['status'] === 'successful') {
                 
-                // Verify amount matches
-                $amountPaid = $result['data']['amount'] ?? 0;
-                if (abs($amountPaid - $banner->price) < 0.01) {
-                    $banner->update([
+                // Verify amount matches (allow small float difference)
+                $amountPaid = (float) ($result['data']['amount'] ?? 0);
+                $expectedAmount = (float) $banner->price;
+                if ($expectedAmount <= 0 || abs($amountPaid - $expectedAmount) < 0.02) {
+                    $durationDays = (int) ($banner->duration_days ?? 30);
+                    $startsAt = Carbon::now();
+                    $endsAt = $startsAt->copy()->addDays($durationDays);
+                    VendorBanner::where('id', $banner->id)->update([
                         'payment_status' => 'paid',
                         'transaction_id' => $result['data']['tx_ref'] ?? $txRef,
+                        'starts_at' => $startsAt,
+                        'ends_at' => $endsAt,
                     ]);
 
                     return redirect()->route('vendor.banner-promotions.index')
                         ->with('success', 'Payment successful! Your banner submission is now pending admin approval.');
-                } else {
-                    // Amount mismatch - clean up
-                    Storage::disk('public')->delete($banner->desktop_image);
-                    if ($banner->mobile_image) {
-                        Storage::disk('public')->delete($banner->mobile_image);
-                    }
-                    $banner->delete();
-
-                    return redirect()->route('vendor.banner-promotions.index')
-                        ->withErrors(['payment' => 'Payment amount mismatch. Please contact support.']);
                 }
-            } else {
-                // Payment not successful - clean up
-                Storage::disk('public')->delete($banner->desktop_image);
-                if ($banner->mobile_image) {
-                    Storage::disk('public')->delete($banner->mobile_image);
-                }
-                $banner->delete();
-
                 return redirect()->route('vendor.banner-promotions.index')
-                    ->withErrors(['payment' => 'Payment verification failed. Please try again.']);
+                    ->withErrors(['payment' => 'Payment amount mismatch. Please contact support.']);
             }
+            return redirect()->route('vendor.banner-promotions.index')
+                ->withErrors(['payment' => 'Payment verification failed. Please try again.']);
         } catch (\Exception $e) {
             \Log::error('Flutterwave banner payment callback error: ' . $e->getMessage());
-            
-            // Clean up on error
-            Storage::disk('public')->delete($banner->desktop_image);
-            if ($banner->mobile_image) {
-                Storage::disk('public')->delete($banner->mobile_image);
-            }
-            $banner->delete();
-
             return redirect()->route('vendor.banner-promotions.index')
                 ->withErrors(['payment' => 'Payment verification failed. Please contact support if payment was deducted.']);
         }
@@ -734,6 +801,262 @@ class VendorBannerController extends Controller
             throw \Illuminate\Validation\ValidationException::withMessages([
                 $field => "Image dimensions must be between {$minWidth}x{$minHeight}px and {$maxWidth}x{$maxHeight}px. Your image is {$width}x{$height}px.",
             ]);
+        }
+    }
+
+    /**
+     * Show the banner customizer page
+     */
+    public function customizer(Request $request): Response
+    {
+        $user = auth()->user();
+        $vendor = $user->vendor;
+        
+        if (!$vendor) {
+            return redirect()->route('vendor.dashboard')->with('error', 'Vendor profile not found.');
+        }
+
+        // Get vendor products for button linking
+        $products = VendorProduct::where('vendor_id', $vendor->id)
+            ->select('id', 'name', 'slug')
+            ->orderBy('name')
+            ->get();
+
+        // Get existing banner configuration ONLY from specific banner (not from vendor settings)
+        $existingConfig = null;
+        $bannerId = $request->input('banner_id');
+        
+        if ($bannerId) {
+            // Load configuration from specific banner only
+            $banner = VendorBanner::find($bannerId);
+            if ($banner && $banner->vendor_id === $vendor->id) {
+                // Load banner config if it exists
+                $settings = $banner->settings ?? [];
+                $existingConfig = $settings['banner_config'] ?? null;
+            }
+        }
+        // If no banner_id, existingConfig remains null (blank state)
+
+        // Extract dimensions from request (defaults for hero banner)
+        $dimensions = [
+            'desktop' => [
+                'minWidth' => (int) $request->input('desktop_min_w', 800),
+                'maxWidth' => (int) $request->input('desktop_max_w', 1200),
+                'minHeight' => (int) $request->input('desktop_min_h', 350),
+                'maxHeight' => (int) $request->input('desktop_max_h', 550),
+            ],
+            'mobile' => [
+                'minWidth' => (int) $request->input('mobile_min_w', 360),
+                'maxWidth' => (int) $request->input('mobile_max_w', 540),
+                'minHeight' => (int) $request->input('mobile_min_h', 240),
+                'maxHeight' => (int) $request->input('mobile_max_h', 360),
+            ],
+            'bannerId' => $bannerId,
+            'slotCode' => $request->input('slot_code'),
+        ];
+
+        return Inertia::render('vendor/banner-customizer/Index', [
+            'products' => $products,
+            'existingConfig' => $existingConfig,
+            'dimensions' => $dimensions,
+        ]);
+    }
+
+    /**
+     * Save banner configuration and create VendorBanner entry
+     */
+    public function saveCustomizer(Request $request)
+    {
+        try {
+            $user = auth()->user();
+            $vendor = $user->vendor;
+            
+            if (!$vendor) {
+                return back()->withErrors(['error' => 'Vendor profile not found.']);
+            }
+
+            $validated = $request->validate([
+                'slot_code' => 'required|string',
+                'textElements' => 'required|string',
+                'overlay' => 'required|string',
+                'buttons' => 'required|string',
+                'background_image' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:5120',
+                'background_image_mobile' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:5120',
+                'background_color' => 'nullable|string|max:7',
+                'background_color_mobile' => 'nullable|string|max:7',
+            ]);
+
+            // Find banner slot
+            $slot = BannerSlot::where('code', $validated['slot_code'])->first();
+            if (!$slot) {
+                return back()->withErrors(['error' => 'Invalid banner slot selected.']);
+            }
+
+            $desktopImage = $request->file('background_image');
+            $backgroundColor = $request->input('background_color');
+            $backgroundColorMobile = $request->input('background_color_mobile');
+
+            // Desktop: require either image or background color
+            if (!$desktopImage && empty(trim($backgroundColor ?? ''))) {
+                return back()->withErrors(['error' => 'Please provide a desktop background image or background color.']);
+            }
+
+            // Parse JSON strings with validation
+            $textElements = json_decode($validated['textElements'], true);
+            if (json_last_error() !== JSON_ERROR_NONE || !is_array($textElements)) {
+                return back()->withErrors(['error' => 'Invalid text elements data.']);
+            }
+
+            // Validate text elements (optional; when present validate each)
+            foreach ($textElements as $index => $element) {
+                if (isset($element['text']) && trim((string)($element['text'] ?? '')) === '') {
+                    // Allow empty text; only validate format if present
+                }
+                if (isset($element['color']) && !preg_match('/^#[0-9A-Fa-f]{6}$/', $element['color'])) {
+                    return back()->withErrors(['error' => "Text element " . ($index + 1) . " has invalid color format."]);
+                }
+                if (isset($element['x']) && (is_numeric($element['x']) && ($element['x'] < -10 || $element['x'] > 110))) {
+                    return back()->withErrors(['error' => "Text element " . ($index + 1) . " X position must be between -10 and 110."]);
+                }
+                if (isset($element['y']) && (is_numeric($element['y']) && ($element['y'] < -10 || $element['y'] > 110))) {
+                    return back()->withErrors(['error' => "Text element " . ($index + 1) . " Y position must be between -10 and 110."]);
+                }
+                if (isset($element['fontSize']) && ($element['fontSize'] < 8 || $element['fontSize'] > 200)) {
+                    return back()->withErrors(['error' => "Text element " . ($index + 1) . " font size must be between 8 and 200px."]);
+                }
+            }
+
+            $overlay = json_decode($validated['overlay'], true);
+            if (json_last_error() !== JSON_ERROR_NONE || !is_array($overlay)) {
+                return back()->withErrors(['error' => 'Invalid overlay data.']);
+            }
+
+            $buttons = json_decode($validated['buttons'], true);
+            if (json_last_error() !== JSON_ERROR_NONE || !is_array($buttons)) {
+                return back()->withErrors(['error' => 'Invalid buttons data.']);
+            }
+
+            if (count($buttons) > 2) {
+                return back()->withErrors(['buttons' => 'Maximum 2 buttons allowed.']);
+            }
+
+            // Validate and store desktop image when provided
+            $desktopImagePath = null;
+            if ($desktopImage) {
+                $this->validateImageDimensions($desktopImage, [
+                    $slot->desktop_width_min,
+                    $slot->desktop_width_max,
+                    $slot->desktop_height_min,
+                    $slot->desktop_height_max,
+                ], 'background_image');
+                $desktopImagePath = $desktopImage->store('vendor-banners', 'public');
+            }
+
+            $mobileImage = $request->file('background_image_mobile');
+            $mobileImagePath = null;
+            if ($mobileImage) {
+                $mobileBounds = ($slot->code ?? '') === 'MOTIF_HERO'
+                    ? [380, 380, 220, 220]
+                    : (($slot->code ?? '') === 'HERO_MAIN_SLIDER'
+                        ? [380, 380, 550, 550]
+                        : [$slot->mobile_width_min, $slot->mobile_width_max, $slot->mobile_height_min, $slot->mobile_height_max]);
+                $this->validateImageDimensions($mobileImage, $mobileBounds, 'background_image_mobile');
+                $mobileImagePath = $mobileImage->store('vendor-banners', 'public');
+            } elseif (($slot->code ?? '') !== 'MOTIF_HERO' && $slot->mobile_width_min && !$mobileImage && empty(trim($backgroundColorMobile ?? ''))) {
+                return back()->withErrors(['background_image_mobile' => 'Mobile banner image or background color is required for this slot.']);
+            }
+
+            // Extract title from first text element for banner title
+            $title = !empty($textElements) && isset($textElements[0]['text']) 
+                ? substr(strip_tags($textElements[0]['text']), 0, 255) 
+                : 'Custom Banner';
+
+            // Extract subtitle from second text element if available
+            $subtitle = count($textElements) > 1 && isset($textElements[1]['text'])
+                ? substr(strip_tags($textElements[1]['text']), 0, 255)
+                : null;
+
+            // Extract button text from first button if available
+            $buttonText = !empty($buttons) && isset($buttons[0]['text'])
+                ? substr($buttons[0]['text'], 0, 100)
+                : null;
+
+            // Extract button link from first button if available
+            $buttonLink = null;
+            if (!empty($buttons) && isset($buttons[0])) {
+                $firstButton = $buttons[0];
+                if (isset($firstButton['link'])) {
+                    $buttonLink = substr($firstButton['link'], 0, 500);
+                } elseif (isset($firstButton['linkType']) && $firstButton['linkType'] === 'product' && isset($firstButton['productId'])) {
+                    // Get product slug if productId is provided
+                    $product = VendorProduct::find($firstButton['productId']);
+                    if ($product) {
+                        $buttonLink = '/products/' . $product->slug;
+                    }
+                } elseif (isset($firstButton['linkType']) && $firstButton['linkType'] === 'url' && isset($firstButton['url'])) {
+                    $buttonLink = substr($firstButton['url'], 0, 500);
+                }
+            }
+
+            // Build full configuration object for settings
+            $bannerConfig = [
+                'textElements' => $textElements,
+                'overlay' => $overlay,
+                'buttons' => $buttons,
+                'background_image' => $desktopImagePath,
+                'background_image_mobile' => $mobileImagePath,
+                'background_color' => preg_match('/^#[0-9A-Fa-f]{6}$/', $backgroundColor ?? '') ? $backgroundColor : null,
+                'background_color_mobile' => preg_match('/^#[0-9A-Fa-f]{6}$/', $backgroundColorMobile ?? '') ? $backgroundColorMobile : null,
+            ];
+
+            // MOTIF_HERO: free storefront hero – no payment; save and redirect to storefront to activate
+            $isMotifHero = ($slot->code ?? '') === 'MOTIF_HERO';
+            $pricing = $slot->pricings()->where('is_active', true)->orderBy('display_order')->orderBy('duration_days')->first();
+            $durationDays = $pricing ? (int) $pricing->duration_days : 365;
+            $price = $isMotifHero ? 0 : (($pricing ? (float) $pricing->price : 0));
+            $startsAt = Carbon::now();
+            $endsAt = $startsAt->copy()->addDays($durationDays);
+
+            $banner = VendorBanner::create([
+                'vendor_id' => $vendor->id,
+                'banner_slot_id' => $slot->id,
+                'title' => $title,
+                'subtitle' => $subtitle,
+                'button_text' => $buttonText,
+                'button_link' => $buttonLink,
+                'desktop_image' => $desktopImagePath,
+                'mobile_image' => $mobileImagePath,
+                'duration_days' => $durationDays,
+                'price' => $price,
+                'starts_at' => $startsAt,
+                'ends_at' => $endsAt,
+                'status' => $isMotifHero ? 'approved' : 'pending',
+                'payment_status' => $isMotifHero ? 'paid' : 'unpaid',
+                'payment_method' => 'wallet',
+                'transaction_id' => $isMotifHero ? ('MOTIF-' . $slot->id . '-' . time()) : null,
+                'settings' => ['banner_config' => $bannerConfig],
+            ]);
+
+            if ($isMotifHero) {
+                return redirect()->route('vendor.storefront.index')
+                    ->with('success', 'Motif hero banner saved! Go to Motif customization and activate it to show on your storefront.');
+            }
+            return redirect()->route('vendor.banner-promotions.index')
+                ->with('success', 'Banner design saved successfully! It will appear in your submissions once you complete payment.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            // Return validation errors properly formatted for Inertia
+            return back()->withErrors($e->errors())->withInput();
+        } catch (\Exception $e) {
+            // Log the error for debugging
+            \Log::error('Banner customizer save error: ' . $e->getMessage(), [
+                'trace' => $e->getTraceAsString(),
+                'request' => $request->all(),
+            ]);
+            
+            // Return user-friendly error message
+            return back()->withErrors([
+                'error' => 'Failed to save banner configuration: ' . $e->getMessage()
+            ])->withInput();
         }
     }
 }

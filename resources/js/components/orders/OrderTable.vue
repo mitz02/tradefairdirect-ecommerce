@@ -13,7 +13,7 @@ import SelectContent from "@/components/ui/select-content.vue"
 import SelectItem from "@/components/ui/select-item.vue"
 import SelectTrigger from "@/components/ui/select-trigger.vue"
 import SelectValue from "@/components/ui/select-value.vue"
-import { Eye } from 'lucide-vue-next'
+import { Eye, FileDown } from 'lucide-vue-next'
 import Badge from "@/components/ui/badge.vue"
 import { cn } from "@/lib/utils"
 import { toast } from 'sonner'
@@ -60,7 +60,7 @@ const getStatusBadgeClass = (status) => {
     "pending": "bg-yellow-100 text-yellow-800",
     "processing": "bg-blue-100 text-blue-800",
     "picked": "bg-purple-100 text-purple-800",
-    "in_transit": "bg-indigo-100 text-indigo-800",
+    "shipped": "bg-indigo-100 text-indigo-800",
     "delivered": "bg-green-100 text-green-800",
     "completed": "bg-green-100 text-green-800",
     "cancelled": "bg-red-100 text-red-800",
@@ -140,9 +140,19 @@ const getPaymentStatusBadgeClass = (status) => {
               {{ order.created_at ? new Date(order.created_at).toLocaleDateString() : (order.date || 'N/A') }}
             </TableCell>
             <TableCell class="text-right">
-              <Button variant="ghost" size="icon" @click="() => onViewDetails(order)" class="hover:bg-jumia-yellow/20" title="View Details">
-                <Eye class="h-4 w-4 text-gray-600 hover:text-jumia-yellow" />
-              </Button>
+              <div class="flex items-center justify-end gap-1">
+                <a
+                  v-if="order.payment_status === 'paid'"
+                  :href="`/vendor/orders/${order.id}/receipt/download`"
+                  class="inline-flex items-center justify-center h-10 w-10 rounded-md hover:bg-jumia-yellow/20"
+                  title="Download Receipt"
+                >
+                  <FileDown class="h-4 w-4 text-gray-600 hover:text-jumia-yellow" />
+                </a>
+                <Button variant="ghost" size="icon" @click="() => onViewDetails(order)" class="hover:bg-jumia-yellow/20" title="View Details">
+                  <Eye class="h-4 w-4 text-gray-600 hover:text-jumia-yellow" />
+                </Button>
+              </div>
             </TableCell>
           </TableRow>
         </template>

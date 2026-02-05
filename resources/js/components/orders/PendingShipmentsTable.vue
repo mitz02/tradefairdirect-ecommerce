@@ -74,7 +74,7 @@ const getStatusBadgeClass = (status) => {
             </TableCell>
             <TableCell class="text-right">
               <Button
-                v-if="!['in_transit', 'delivered', 'completed'].includes(shipment.status)"
+                v-if="!['shipped', 'delivered', 'completed'].includes(shipment.status)"
                 variant="ghost"
                 size="icon"
                 @click="() => onMarkAsShipped(shipment.id)"

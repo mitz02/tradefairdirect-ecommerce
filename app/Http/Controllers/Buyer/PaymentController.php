@@ -65,10 +65,15 @@ class PaymentController extends Controller
         
         // Default to Flutterwave for 'flutterwave' or any other value
 
-        $cartItems = $buyer->buyerCart()->with(['product.vendor', 'variation'])->get();
+        $cartItems = $buyer->buyerCart()->with(['product.vendor', 'product', 'variation'])->get();
 
         if ($cartItems->isEmpty()) {
             return back()->withErrors(['cart' => 'Your cart is empty.']);
+        }
+
+        $productsWithoutWeight = $this->getCartProductsWithoutWeight($cartItems);
+        if (!empty($productsWithoutWeight)) {
+            return back()->withErrors(['cart' => 'Shipping cannot be calculated. The following product(s) do not have a weight set: ' . implode(', ', $productsWithoutWeight) . '. Please ask the vendor to add weight to these products, or remove them from your cart.']);
         }
 
         // Group items by vendor
@@ -132,43 +137,38 @@ class PaymentController extends Controller
                 }
             }
 
-            $tax = ($subtotal - $couponDiscount) * 0.075; // Tax on discounted amount
-            
-            // Calculate delivery fee based on weight/size and distance
+            $shippingSettings = \App\Models\ShippingSetting::get();
+            $taxRate = (float) ($shippingSettings->tax_percentage ?? 7.5) / 100;
+            $tax = ($subtotal - $couponDiscount) * $taxRate;
+
+            // Shipping: Haversine distance + total weight (quantity × product weight)
             $shippingCost = 0;
-            if ($address) {
-                $distanceKm = $this->calculateDistance($address);
-                $totalFee = 0;
-                
-                foreach ($items as $cartItem) {
-                    $product = $cartItem->product;
-                    if (!$product) {
-                        continue;
-                    }
-                    
-                    $itemFee = 0;
-                    switch ($product->delivery_calculation_method ?? 'weight') {
-                        case 'weight':
-                            $itemFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                            break;
-                        case 'dimension':
-                            $itemFee = $this->calculateFeeByDimension($product, $cartItem->quantity, $distanceKm);
-                            break;
-                        case 'both':
-                            $weightFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                            $dimensionFee = $this->calculateFeeByDimension($product, $cartItem->quantity, $distanceKm);
-                            $itemFee = max($weightFee, $dimensionFee);
-                            break;
-                        default:
-                            $itemFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                    }
-                    
-                    $totalFee += $itemFee;
+            $distanceKm = null;
+            $estimatedDeliveryTime = null;
+            $deliveryLat = $address->latitude ?? null;
+            $deliveryLng = $address->longitude ?? null;
+            $totalWeightKg = $this->getItemsTotalWeightKg($items);
+
+            if ($address && $deliveryLat !== null && $deliveryLng !== null) {
+                $mapboxService = new \App\Services\MapboxShippingService();
+                $result = $mapboxService->calculateFromCoordinates((float) $deliveryLat, (float) $deliveryLng, $totalWeightKg);
+                if ($result['success']) {
+                    $shippingCost = $result['shipping_fee'];
+                    $distanceKm = $result['distance_km'];
+                    $estimatedDeliveryTime = $result['estimated_delivery_time'];
+                } else {
+                    return back()->withErrors(['shipping' => $result['error'] ?? 'Delivery address is outside our service area.']);
                 }
-                
-                $shippingCost = $totalFee;
+            } elseif ($address) {
+                $distanceKm = $this->calculateDistance($address);
+                $mapboxService = new \App\Services\MapboxShippingService();
+                $feeResult = $mapboxService->calculateShippingFee($distanceKm, $totalWeightKg);
+                if ($feeResult['success']) {
+                    $shippingCost = $feeResult['shipping_fee'];
+                    $estimatedDeliveryTime = $feeResult['estimated_delivery_time'] ?? null;
+                }
             }
-            
+
             $total = ($subtotal - $couponDiscount) + $tax + $shippingCost;
             $totalAmount += $total;
 
@@ -187,11 +187,15 @@ class PaymentController extends Controller
                     'email' => $address->email,
                     'address_line_1' => $address->address_line_1,
                     'address_line_2' => $address->address_line_2,
+                    'closest_bus_stop' => $address->closest_bus_stop,
                     'city' => $address->city,
                     'state' => $address->state,
-                    'postal_code' => $address->postal_code,
                     'country' => $address->country,
                 ],
+                'delivery_lat' => $deliveryLat,
+                'delivery_lng' => $deliveryLng,
+                'distance_km' => $distanceKm,
+                'estimated_delivery_time' => $estimatedDeliveryTime,
                 'subtotal' => $subtotal,
                 'tax' => $tax,
                 'shipping_cost' => $shippingCost,
@@ -386,6 +390,7 @@ class PaymentController extends Controller
                         'status' => 'processing',
                         'transaction_id' => $result['data']['id'] ?? $txRef,
                     ]);
+                    
                 }
 
                 // Clear cart if buyer is authenticated
@@ -402,10 +407,10 @@ class PaymentController extends Controller
                     'action_url' => '/buyer/orders/' . $orders[0]->id,
                 ]);
 
-                // If user is authenticated, redirect to logistics selection
+                // If user is authenticated, redirect to order details
                 if (auth()->check() && auth()->user()->id === $buyer->id) {
-                    return redirect()->route('buyer.logistics.select', $orders[0]->id)
-                        ->with('success', 'Payment successful! Order placed. Please select a logistics agent.');
+                    return redirect()->route('buyer.orders.show', $orders[0]->id)
+                        ->with('success', 'Payment successful! Your order has been placed.');
                 } else {
                     // Redirect to login with message
                     return redirect()->route('buyer.login')
@@ -460,6 +465,7 @@ class PaymentController extends Controller
                             'transaction_id' => $data['data']['id'] ?? $txRef,
                         ]);
                         
+                        
                         // Clear cart if buyer exists
                         if ($order->buyer) {
                             $order->buyer->buyerCart()->delete();
@@ -496,10 +502,15 @@ class PaymentController extends Controller
         
         $buyer = auth()->user();
 
-        $cartItems = $buyer->buyerCart()->with(['product.vendor', 'variation'])->get();
+        $cartItems = $buyer->buyerCart()->with(['product.vendor', 'product', 'variation'])->get();
 
         if ($cartItems->isEmpty()) {
             return back()->withErrors(['cart' => 'Your cart is empty.']);
+        }
+
+        $productsWithoutWeight = $this->getCartProductsWithoutWeight($cartItems);
+        if (!empty($productsWithoutWeight)) {
+            return back()->withErrors(['cart' => 'Shipping cannot be calculated. The following product(s) do not have a weight set: ' . implode(', ', $productsWithoutWeight) . '. Please ask the vendor to add weight to these products, or remove them from your cart.']);
         }
 
         // Group items by vendor
@@ -558,43 +569,38 @@ class PaymentController extends Controller
                 }
             }
 
-            $tax = ($subtotal - $couponDiscount) * 0.075;
-            
-            // Calculate delivery fee based on weight/size and distance
+            $shippingSettings = \App\Models\ShippingSetting::get();
+            $taxRate = (float) ($shippingSettings->tax_percentage ?? 7.5) / 100;
+            $tax = ($subtotal - $couponDiscount) * $taxRate;
+
+            // Shipping: Haversine distance + total weight (quantity × product weight)
             $shippingCost = 0;
-            if ($address) {
-                $distanceKm = $this->calculateDistance($address);
-                $totalFee = 0;
-                
-                foreach ($items as $cartItem) {
-                    $product = $cartItem->product;
-                    if (!$product) {
-                        continue;
-                    }
-                    
-                    $itemFee = 0;
-                    switch ($product->delivery_calculation_method ?? 'weight') {
-                        case 'weight':
-                            $itemFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                            break;
-                        case 'dimension':
-                            $itemFee = $this->calculateFeeByDimension($product, $cartItem->quantity, $distanceKm);
-                            break;
-                        case 'both':
-                            $weightFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                            $dimensionFee = $this->calculateFeeByDimension($product, $cartItem->quantity, $distanceKm);
-                            $itemFee = max($weightFee, $dimensionFee);
-                            break;
-                        default:
-                            $itemFee = $this->calculateFeeByWeight($product, $cartItem->quantity, $distanceKm);
-                    }
-                    
-                    $totalFee += $itemFee;
+            $distanceKm = null;
+            $estimatedDeliveryTime = null;
+            $deliveryLat = $address->latitude ?? null;
+            $deliveryLng = $address->longitude ?? null;
+            $totalWeightKg = $this->getItemsTotalWeightKg($items);
+
+            if ($address && $deliveryLat !== null && $deliveryLng !== null) {
+                $mapboxService = new \App\Services\MapboxShippingService();
+                $result = $mapboxService->calculateFromCoordinates((float) $deliveryLat, (float) $deliveryLng, $totalWeightKg);
+                if ($result['success']) {
+                    $shippingCost = $result['shipping_fee'];
+                    $distanceKm = $result['distance_km'];
+                    $estimatedDeliveryTime = $result['estimated_delivery_time'];
+                } else {
+                    return back()->withErrors(['shipping' => $result['error'] ?? 'Delivery address is outside our service area.']);
                 }
-                
-                $shippingCost = $totalFee;
+            } elseif ($address) {
+                $distanceKm = $this->calculateDistance($address);
+                $mapboxService = new \App\Services\MapboxShippingService();
+                $feeResult = $mapboxService->calculateShippingFee($distanceKm, $totalWeightKg);
+                if ($feeResult['success']) {
+                    $shippingCost = $feeResult['shipping_fee'];
+                    $estimatedDeliveryTime = $feeResult['estimated_delivery_time'] ?? null;
+                }
             }
-            
+
             $total = ($subtotal - $couponDiscount) + $tax + $shippingCost;
             $totalAmount += $total;
 
@@ -613,11 +619,15 @@ class PaymentController extends Controller
                     'email' => $address->email,
                     'address_line_1' => $address->address_line_1,
                     'address_line_2' => $address->address_line_2,
+                    'closest_bus_stop' => $address->closest_bus_stop,
                     'city' => $address->city,
                     'state' => $address->state,
-                    'postal_code' => $address->postal_code,
                     'country' => $address->country,
                 ],
+                'delivery_lat' => $deliveryLat,
+                'delivery_lng' => $deliveryLng,
+                'distance_km' => $distanceKm,
+                'estimated_delivery_time' => $estimatedDeliveryTime,
                 'subtotal' => $subtotal,
                 'tax' => $tax,
                 'shipping_cost' => $shippingCost,
@@ -767,6 +777,7 @@ class PaymentController extends Controller
                         'status' => 'processing',
                         'transaction_id' => $session->id,
                     ]);
+                    
                 }
 
                 // Clear cart
@@ -783,10 +794,10 @@ class PaymentController extends Controller
                     'action_url' => '/buyer/orders/' . $orders[0]->id,
                 ]);
 
-                // Redirect to logistics selection
+                // Redirect to order details
                 if (auth()->check() && auth()->user()->id === $buyer->id) {
-                    return redirect()->route('buyer.logistics.select', $orders[0]->id)
-                        ->with('success', 'Payment successful! Order placed. Please select a logistics agent.');
+                    return redirect()->route('buyer.orders.show', $orders[0]->id)
+                        ->with('success', 'Payment successful! Your order has been placed.');
                 } else {
                     return redirect()->route('buyer.login')
                         ->with('success', 'Payment successful! Please login to view your order.');
@@ -840,7 +851,8 @@ class PaymentController extends Controller
         // Handle wallet payment
         if ($paymentMethod === 'wallet') {
             if ($buyer->wallet_balance < $order->total) {
-                return back()->withErrors(['payment' => 'Insufficient wallet balance. Your balance: ₦' . number_format($buyer->wallet_balance, 2)]);
+                return redirect()->back()
+                    ->with('error', 'Insufficient wallet balance. Your balance: ₦' . number_format($buyer->wallet_balance, 2) . '. Order total: ₦' . number_format($order->total, 2));
             }
 
             // Generate unique reference
@@ -1253,6 +1265,7 @@ class PaymentController extends Controller
                         'status' => 'processing',
                     ]);
 
+
                     \App\Models\Buyer\BuyerNotification::create([
                         'buyer_id' => $buyer->id,
                         'type' => 'payment_successful',
@@ -1307,6 +1320,7 @@ class PaymentController extends Controller
                             'transaction_id' => $data['tx_ref'] ?? $txRef,
                             'status' => 'processing',
                         ]);
+
 
                         \App\Models\Buyer\BuyerNotification::create([
                             'buyer_id' => $buyer->id,
@@ -1396,5 +1410,46 @@ class PaymentController extends Controller
         $fee = ($volumeCm3 * $baseFeePerCm3 * $quantity) + ($distanceKm * $distanceMultiplier);
         
         return $fee;
+    }
+
+    /**
+     * Get product names that have no weight set (for shipping validation).
+     *
+     * @return array<string>
+     */
+    private function getCartProductsWithoutWeight($cartItems): array
+    {
+        $names = [];
+        foreach ($cartItems as $item) {
+            $product = $item->product ?? null;
+            if (!$product) {
+                continue;
+            }
+            if (!is_numeric($product->weight) || (float) $product->weight < 0) {
+                $names[] = $product->name;
+            }
+        }
+        return array_unique($names);
+    }
+
+    /**
+     * Get total weight in kg from cart items (product weight × quantity).
+     */
+    private function getItemsTotalWeightKg($items): float
+    {
+        $totalKg = 0.0;
+        foreach ($items as $item) {
+            $product = $item->product ?? null;
+            if (!$product || !$product->weight) {
+                continue;
+            }
+            $weightKg = match (strtolower($product->weight_unit ?? 'kg')) {
+                'kg' => (float) $product->weight,
+                'g' => (float) $product->weight / 1000,
+                default => (float) $product->weight,
+            };
+            $totalKg += $weightKg * $item->quantity;
+        }
+        return round($totalKg, 2);
     }
 }

@@ -1,5 +1,5 @@
 <script setup>
-import { defineProps, computed, watch } from 'vue'
+import { defineProps, computed } from 'vue'
 import { Line } from 'vue-chartjs'
 import {
   Chart as ChartJS,
@@ -36,19 +36,28 @@ const isDark = computed(() => {
   return false
 })
 
-// Transform sales data for Chart.js
+// Ensure salesData is always an array
+const safeSalesData = computed(() => {
+  const d = props.salesData
+  return Array.isArray(d) ? d : (d && typeof d === 'object' ? Object.values(d) : [])
+})
+
+const hasChartData = computed(() => safeSalesData.value.length > 0)
+
+// Transform sales data for Chart.js (vue-chartjs v5 expects `data` and `options` props)
 const chartData = computed(() => {
+  const data = safeSalesData.value
   const borderColor = isDark.value ? '#F97316' : '#FFD700'
   const backgroundColor = isDark.value ? 'rgba(249, 115, 22, 0.2)' : 'rgba(255, 215, 0, 0.2)'
   
   return {
-    labels: props.salesData.map(item =>
-      item.date ? new Date(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''
+    labels: data.map(item =>
+      item?.date ? new Date(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''
     ),
     datasets: [
       {
-        label: 'Sales',
-        data: props.salesData.map(item => parseFloat(item.total || 0)),
+        label: 'Revenue',
+        data: data.map(item => parseFloat(item?.total ?? 0)),
         borderColor: borderColor,
         backgroundColor: backgroundColor,
         tension: 0.3,
@@ -62,6 +71,10 @@ const chartData = computed(() => {
     ]
   }
 })
+
+const formatCurrency = (value) => {
+  return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', minimumFractionDigits: 0 }).format(value)
+}
 
 const chartOptions = computed(() => ({
   responsive: true,
@@ -82,7 +95,15 @@ const chartOptions = computed(() => ({
       titleColor: isDark.value ? '#e5e7eb' : '#111827',
       bodyColor: isDark.value ? '#d1d5db' : '#374151',
       borderColor: isDark.value ? '#4b5563' : '#e5e7eb',
-      borderWidth: 1
+      borderWidth: 1,
+      callbacks: {
+        label: (context) => `${context.dataset.label}: ${formatCurrency(context.parsed.y)}`,
+        afterLabel: (context) => {
+          const idx = context.dataIndex
+          const item = safeSalesData.value[idx]
+          return item?.count ? `${item.count} order(s)` : ''
+        }
+      }
     },
   },
   scales: {
@@ -112,13 +133,13 @@ const chartOptions = computed(() => ({
   <Card class="shadow-md hover:shadow-lg transition-shadow duration-200 border bg-white dark:bg-gray-800 dark:border-gray-700">
     <CardHeader>
       <CardTitle class="text-gray-900 dark:text-gray-50">Sales Trends</CardTitle>
-      <CardDescription class="dark:text-gray-400">Monthly sales performance</CardDescription>
+      <CardDescription class="dark:text-gray-400">Daily revenue over the selected period</CardDescription>
     </CardHeader>
     <CardContent>
       <div class="h-[300px]">
-        <Line v-if="props.salesData.length > 0" :chart-data="chartData" :chart-options="chartOptions" />
+        <Line v-if="hasChartData" :data="chartData" :options="chartOptions" />
         <div v-else class="flex items-center justify-center h-full text-gray-500 dark:text-gray-400">
-          No sales data available
+          No sales data available for the selected period.
         </div>
       </div>
     </CardContent>

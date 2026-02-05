@@ -379,7 +379,7 @@ const closeModal = () => {
       </button>
 
       <!-- Loading State -->
-      <div v-if="loading" class="p-12 flex items-center justify-center">
+      <div v-if="loading" class="p-12 flex items-center justify-center bg-black/30">
         <Loader2 class="w-8 h-8 animate-spin text-orange-500" />
       </div>
 

@@ -35,7 +35,8 @@ class VendorEarning extends Model
 
     public function vendor(): BelongsTo
     {
-        return $this->belongsTo(\App\Models\Vendor::class, 'vendor_id');
+        // vendor_id in vendor_earnings references users.id
+        return $this->belongsTo(\App\Models\Vendor::class, 'vendor_id', 'user_id');
     }
 
     public function order(): BelongsTo

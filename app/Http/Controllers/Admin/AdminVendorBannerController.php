@@ -13,7 +13,19 @@ class AdminVendorBannerController extends Controller
     public function index(): Response
     {
         try {
+            $now = now();
+            // Admin sees vendor-created, paid banners that are pending approval (so they can approve/reject)
+            // Include payment_status check case-insensitively and allow transaction_id as proof of payment
             $banners = VendorBanner::with(['vendor', 'product', 'bannerSlot'])
+                ->whereNotNull('vendor_id')
+                ->where(function ($q) {
+                    $q->whereRaw('LOWER(COALESCE(payment_status, "")) = ?', ['paid'])
+                        ->orWhereNotNull('transaction_id');
+                })
+                ->where('status', 'pending')
+                ->where(function ($q) use ($now) {
+                    $q->whereNull('ends_at')->orWhere('ends_at', '>=', $now);
+                })
                 ->latest()
                 ->paginate(15);
 
@@ -44,13 +56,31 @@ class AdminVendorBannerController extends Controller
             return back()->withErrors(['error' => 'Cannot approve banner. Payment not confirmed.']);
         }
 
+        // Copy customizer config from vendor settings to banner settings if it exists (null-safe if vendor missing)
+        $vendor = $banner->vendor;
+        $vendorSettings = $vendor ? ($vendor->settings ?? []) : [];
+        $customizerConfig = $vendorSettings['hero_banner_config'] ?? null;
+        
+        $bannerSettings = $banner->settings ?? [];
+        if ($customizerConfig && is_array($customizerConfig)) {
+            $bannerSettings['hero_banner_config'] = $customizerConfig;
+        }
+
+        // Timing starts when admin approves: starts_at = now, ends_at = now + duration_days
+        $durationDays = (int) ($banner->duration_days ?? 30);
+        $startsAt = now();
+        $endsAt = now()->addDays($durationDays);
+
         $banner->update([
             'status' => 'approved',
-            'payment_status' => 'paid', // Ensure it's set to 'paid'
+            'payment_status' => 'paid',
             'admin_note' => $request->input('admin_note'),
+            'settings' => $bannerSettings,
+            'starts_at' => $startsAt,
+            'ends_at' => $endsAt,
         ]);
 
-        return back()->with('success', 'Banner approved and will be displayed on the homepage.');
+        return back()->with('success', 'Banner approved and activated. It will display in its slot until ' . $endsAt->format('M j, Y') . '. After that it will auto-deactivate until the vendor pays to reactivate.');
     }
 
     public function reject(Request $request, VendorBanner $banner)

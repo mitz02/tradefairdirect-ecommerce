@@ -1,8 +1,9 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { Head, Link, router, usePage } from '@inertiajs/vue3'
 import { toast } from 'vue-sonner'
 import { CreditCard, Truck, MapPin, User, Mail, Phone, Lock, CheckCircle2, ArrowLeft, Shield, CreditCard as CardIcon } from 'lucide-vue-next'
+import MapboxLocationAutoMap from '@/components/maps/MapboxLocationAutoMap.vue'
 
 const page = usePage()
 const logoSrc = computed(() => {
@@ -20,9 +21,21 @@ const props = defineProps({
     type: Number,
     default: 0
   },
+  tax_percentage: {
+    type: Number,
+    default: 7.5
+  },
   guestSession: {
     type: Object,
     default: () => ({})
+  },
+  sponsoredProducts: {
+    type: Array,
+    default: () => []
+  },
+  productsWithoutWeight: {
+    type: Array,
+    default: () => []
   }
 })
 
@@ -32,19 +45,21 @@ const form = ref({
   phone: props.guestSession?.phone || '',
   shipping_address: {
     first_name: '',
-    address_line_1: '',
+    street_address: '',
+    closest_bus_stop: '',
+    address_line_1: '', // area/landmark from Mapbox
     address_line_2: '',
     city: '',
     state: '',
-    postal_code: '',
-    country: 'Nigeria'
+    country: 'Nigeria',
+    latitude: null,
+    longitude: null,
   },
   billing_address: {
     first_name: '',
     address_line_1: '',
     city: '',
     state: '',
-    postal_code: '',
     country: 'Nigeria'
   },
   payment_method: 'flutterwave',
@@ -65,9 +80,68 @@ const updateMobileHeaderCollapsed = () => {
   isMobileHeaderCollapsed.value = window.scrollY > 64
 }
 
-const tax = computed(() => props.subtotal * 0.075)
-const shipping = computed(() => 500)
-const total = computed(() => props.subtotal + tax.value + shipping.value)
+const taxRate = computed(() => (props.tax_percentage ?? 7.5) / 100)
+const tax = computed(() => props.subtotal * taxRate.value)
+const shippingFee = ref(0)
+const shippingDistance = ref(null)
+const shippingEstimatedTime = ref(null)
+const shippingLoading = ref(false)
+const shippingError = ref(null)
+const total = computed(() => props.subtotal + tax.value + shippingFee.value)
+const hasProductsWithoutWeight = computed(() => (props.productsWithoutWeight || []).length > 0)
+
+const getCsrfToken = () => document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
+
+const calculateShipping = async () => {
+  const lat = form.value.shipping_address?.latitude
+  const lng = form.value.shipping_address?.longitude
+  if (lat == null || lng == null) {
+    shippingFee.value = 0
+    shippingDistance.value = null
+    shippingEstimatedTime.value = null
+    shippingError.value = null
+    return
+  }
+  shippingLoading.value = true
+  shippingError.value = null
+  try {
+    const res = await fetch('/guest/shipping/calculate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRF-TOKEN': getCsrfToken(),
+      },
+      body: JSON.stringify({ latitude: Number(lat), longitude: Number(lng) }),
+      credentials: 'same-origin',
+    })
+    const data = await res.json()
+    if (res.ok && data.success) {
+      shippingFee.value = Number(data.shipping_fee) || 0
+      shippingDistance.value = data.distance_km != null ? Number(data.distance_km) : null
+      shippingEstimatedTime.value = data.estimated_delivery_time || null
+    } else {
+      shippingError.value = data.error || data.message || 'Unable to calculate shipping'
+      shippingFee.value = 0
+      shippingDistance.value = null
+      shippingEstimatedTime.value = null
+    }
+  } catch (e) {
+    shippingError.value = 'Failed to calculate shipping. Please try again.'
+    shippingFee.value = 0
+    shippingDistance.value = null
+    shippingEstimatedTime.value = null
+  } finally {
+    shippingLoading.value = false
+  }
+}
+
+let shippingDebounce = null
+watch(() => [form.value.shipping_address?.latitude, form.value.shipping_address?.longitude], () => {
+  clearTimeout(shippingDebounce)
+  shippingDebounce = setTimeout(calculateShipping, 400)
+}, { deep: true })
 
 const formatCurrency = (amount) => {
   return new Intl.NumberFormat('en-NG', {
@@ -96,17 +170,30 @@ const getImageUrl = (image) => {
 
 const handleSubmit = () => {
   if (isSubmitting.value) return
-  
+  if (hasProductsWithoutWeight.value) {
+    toast.error('Some products in your cart do not have a weight set. Please remove them or ask the vendor to add weight.')
+    return
+  }
+
   // Basic validation
   if (!form.value.email || !form.value.phone) {
     toast.error('Please fill in all required contact information')
     return
   }
   
-  if (!form.value.shipping_address.first_name || !form.value.shipping_address.address_line_1 || 
-      !form.value.shipping_address.city || !form.value.shipping_address.state || 
-      !form.value.shipping_address.postal_code || !form.value.shipping_address.country) {
+  if (!form.value.shipping_address.first_name || !form.value.shipping_address.street_address ||
+      !form.value.shipping_address.closest_bus_stop ||
+      !form.value.shipping_address.city || !form.value.shipping_address.state ||
+      !form.value.shipping_address.country) {
     toast.error('Please fill in all required shipping address fields')
+    return
+  }
+  if (form.value.shipping_address.latitude == null || form.value.shipping_address.longitude == null) {
+    toast.error('Please select your delivery address from the suggestions (search and click a result)')
+    return
+  }
+  if (shippingError.value) {
+    toast.error(shippingError.value)
     return
   }
   
@@ -121,14 +208,15 @@ const handleSubmit = () => {
     ...form.value,
     billing_address: useBillingAddress.value ? form.value.billing_address : null
   }
-  
+
   router.post('/guest/checkout', submitData, {
     onSuccess: (page) => {
       // Success - will redirect to payment page automatically
       // Don't show toast here as we're redirecting
     },
     onError: (errors) => {
-      const errorMessage = errors.message || 
+      const errorMessage = errors.cart?.[0] ||
+                          errors.message || 
                           errors.payment?.[0] || 
                           errors.email?.[0] || 
                           errors.phone?.[0] ||
@@ -289,6 +377,19 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- Products without weight error -->
+      <div v-if="hasProductsWithoutWeight" class="mb-6 rounded-xl border-2 border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-900/20 px-4 py-4">
+        <p class="text-amber-800 dark:text-amber-200 font-medium">
+          Shipping cannot be calculated. The following product(s) do not have a weight set: {{ (productsWithoutWeight || []).join(', ') }}.
+        </p>
+        <p class="text-sm text-amber-700 dark:text-amber-300 mt-1">
+          Please remove them from your cart or ask the vendor to add weight to these products before checkout.
+        </p>
+        <Link href="/guest/cart" class="inline-block mt-3 text-sm font-semibold text-amber-700 dark:text-amber-300 hover:underline">
+          Back to cart →
+        </Link>
+      </div>
+
       <div class="checkout-grid">
         <!-- Checkout Form -->
         <div class="checkout-form-section">
@@ -356,22 +457,30 @@ onBeforeUnmount(() => {
                 />
               </div>
               <div class="form-group form-group-full">
-                <label class="form-label">Address Line 1 *</label>
-                <input 
-                  v-model="form.shipping_address.address_line_1" 
-                  type="text" 
-                  required
-                  class="form-input"
-                  placeholder="123 Main Street"
+                <label class="form-label">Delivery Location (auto-detected – click arrow to mark on map)</label>
+                <MapboxLocationAutoMap
+                  :model-value="form.shipping_address"
+                  @update:model-value="form.shipping_address = { ...form.shipping_address, ...$event }"
                 />
               </div>
               <div class="form-group form-group-full">
-                <label class="form-label">Address Line 2</label>
+                <label class="form-label">Street Address *</label>
                 <input 
-                  v-model="form.shipping_address.address_line_2" 
+                  v-model="form.shipping_address.street_address" 
                   type="text"
+                  required
                   class="form-input"
-                  placeholder="Apartment, suite, etc. (optional)"
+                  placeholder="e.g. 123 Main Street, Block 5"
+                />
+              </div>
+              <div class="form-group form-group-full">
+                <label class="form-label">Closest Bus Stop *</label>
+                <input 
+                  v-model="form.shipping_address.closest_bus_stop" 
+                  type="text"
+                  required
+                  class="form-input"
+                  placeholder="e.g. Bus stop near XYZ market"
                 />
               </div>
               <div class="form-group">
@@ -392,16 +501,6 @@ onBeforeUnmount(() => {
                   required
                   class="form-input"
                   placeholder="Lagos"
-                />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Postal Code *</label>
-                <input 
-                  v-model="form.shipping_address.postal_code" 
-                  type="text" 
-                  required
-                  class="form-input"
-                  placeholder="100001"
                 />
               </div>
               <div class="form-group">
@@ -449,11 +548,12 @@ onBeforeUnmount(() => {
                 />
               </div>
               <div class="form-group form-group-full">
-                <label class="form-label">Address Line 1</label>
+                <label class="form-label">Address</label>
                 <input 
                   v-model="form.billing_address.address_line_1" 
                   type="text"
                   class="form-input"
+                  placeholder="Street address"
                 />
               </div>
               <div class="form-group">
@@ -468,14 +568,6 @@ onBeforeUnmount(() => {
                 <label class="form-label">State</label>
                 <input 
                   v-model="form.billing_address.state" 
-                  type="text"
-                  class="form-input"
-                />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Postal Code</label>
-                <input 
-                  v-model="form.billing_address.postal_code" 
                   type="text"
                   class="form-input"
                 />
@@ -581,12 +673,27 @@ onBeforeUnmount(() => {
                 <span class="summary-value">{{ formatCurrency(subtotal) }}</span>
               </div>
               <div class="summary-row">
-                <span class="summary-label">Tax (7.5%)</span>
+                <span class="summary-label">Tax ({{ tax_percentage }}%)</span>
                 <span class="summary-value">{{ formatCurrency(tax) }}</span>
               </div>
               <div class="summary-row">
                 <span class="summary-label">Shipping</span>
-                <span class="summary-value summary-value-free">{{ formatCurrency(shipping) }}</span>
+                <span class="summary-value">
+                  <span v-if="shippingLoading">Calculating...</span>
+                  <span v-else>{{ formatCurrency(shippingFee) }}</span>
+                </span>
+              </div>
+              <div v-if="shippingDistance != null" class="summary-row text-sm text-gray-500">
+                <span class="summary-label">Distance</span>
+                <span class="summary-value">{{ shippingDistance }} km</span>
+              </div>
+              <div v-if="shippingEstimatedTime" class="summary-row text-sm text-gray-500">
+                <span class="summary-label">Est. delivery</span>
+                <span class="summary-value">{{ shippingEstimatedTime }}</span>
+              </div>
+              <div v-if="shippingError" class="summary-row text-sm text-red-600">
+                <span class="summary-label"></span>
+                <span class="summary-value">{{ shippingError }}</span>
               </div>
               <div class="summary-divider"></div>
               <div class="summary-row summary-row-total">
@@ -597,7 +704,7 @@ onBeforeUnmount(() => {
 
             <button 
               @click="handleSubmit"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || hasProductsWithoutWeight"
               class="checkout-submit-btn"
             >
               <Lock class="h-5 w-5" />
@@ -609,6 +716,21 @@ onBeforeUnmount(() => {
               <Shield class="h-4 w-4" />
               <span>Your payment information is secure and encrypted</span>
             </p>
+
+            <!-- Sponsored products strip -->
+            <div v-if="sponsoredProducts && sponsoredProducts.length > 0" class="mt-6 pt-6 border-t border-gray-200">
+              <div class="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">Sponsored</div>
+              <div class="flex gap-2 overflow-x-auto pb-2 -mx-1">
+                <Link 
+                  v-for="p in sponsoredProducts.slice(0, 4)" 
+                  :key="p.id" 
+                  :href="p.sponsored_id ? `/go/sponsored/${p.sponsored_id}` : `/products/${p.slug || p.id}`"
+                  class="flex-shrink-0 w-16 h-16 rounded-lg overflow-hidden border border-gray-200 hover:border-orange-400 transition-colors"
+                >
+                  <img :src="p.image || '/placeholder-product.jpg'" :alt="p.name" class="w-full h-full object-cover" />
+                </Link>
+              </div>
+            </div>
           </div>
         </div>
       </div>

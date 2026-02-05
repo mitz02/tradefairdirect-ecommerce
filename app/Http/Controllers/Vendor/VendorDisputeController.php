@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Vendor;
 
 use App\Http\Controllers\Controller;
+use App\Models\Buyer\BuyerDispute;
 use App\Models\VendorDisputeTicket;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -14,26 +15,33 @@ class VendorDisputeController extends Controller
     {
         $user = auth()->user();
         $vendor = $user->vendor;
-        
+
         if (!$vendor) {
             return redirect()->route('vendor.dashboard')->with('error', 'Vendor profile not found.');
         }
-        
-        $query = $vendor->disputeTickets()
+
+        // Vendor-created dispute tickets
+        $ticketsQuery = $vendor->disputeTickets()
             ->with(['order', 'buyer', 'buyerOrder'])
             ->latest();
-        
-        // Filter by status
+
         if ($request->has('status') && $request->status) {
-            $query->where('status', $request->status);
+            $ticketsQuery->where('status', $request->status);
         }
-        
-        // Filter by priority
         if ($request->has('priority') && $request->priority) {
-            $query->where('priority', $request->priority);
+            $ticketsQuery->where('priority', $request->priority);
         }
-        
-        $disputes = $query->paginate(15);
+        $disputes = $ticketsQuery->paginate(15);
+
+        // Buyer-initiated disputes (against this vendor's orders)
+        $buyerDisputesQuery = BuyerDispute::where('vendor_id', $vendor->id)
+            ->with(['buyer', 'order'])
+            ->latest();
+
+        if ($request->has('buyer_dispute_status') && $request->buyer_dispute_status) {
+            $buyerDisputesQuery->where('status', $request->buyer_dispute_status);
+        }
+        $buyerDisputes = $buyerDisputesQuery->paginate(15, ['*'], 'buyer_disputes_page');
 
         return Inertia::render('vendor/orders/DisputesTickets', [
             'disputes' => [
@@ -46,7 +54,12 @@ class VendorDisputeController extends Controller
                 'from' => $disputes->firstItem(),
                 'to' => $disputes->lastItem(),
             ],
-            'filters' => $request->only(['status', 'priority']),
+            'buyerDisputes' => [
+                'data' => $buyerDisputes->items(),
+                'links' => $buyerDisputes->linkCollection()->toArray(),
+                'total' => $buyerDisputes->total(),
+            ],
+            'filters' => $request->only(['status', 'priority', 'buyer_dispute_status']),
         ]);
     }
 

@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Guest;
 
 use App\Http\Controllers\Controller;
+use App\Models\ShippingSetting;
 use App\Models\VendorProduct;
+use App\Services\ProductRecommendationService;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -41,6 +43,18 @@ class GuestCartController extends Controller
             $price = $variation ? $variation->price : ($product->sale_price ?: $product->price);
             $quantity = $item['quantity'] ?? 1;
 
+            $vendor = $product->vendor;
+            $vendorUser = $vendor?->user;
+
+            // Ensure vendor is always an object with consistent structure
+            $vendorData = [
+                'id' => $vendor?->id ?? null,
+                'store_name' => $vendor?->store_name ?? 'N/A',
+                'store_slug' => $vendor?->store_slug ?? null,
+                // Some storefronts reference vendor/user address; provide a safe fallback to avoid runtime errors
+                'address' => $vendorUser?->address ?? null,
+            ];
+
             $cartItems[] = [
                 'id' => uniqid('guest_'),
                 'product_id' => $product->id,
@@ -54,10 +68,7 @@ class GuestCartController extends Controller
                     'sale_price' => $product->sale_price,
                     'sku' => $product->sku,
                     'images' => $product->images ?? [],
-                    'vendor' => [
-                        'id' => $product->vendor->id ?? null,
-                        'store_name' => $product->vendor->store_name ?? 'N/A',
-                    ],
+                    'vendor' => $vendor ? $vendorData : $vendorData,
                 ],
                 'variation' => $variation ? [
                     'id' => $variation->id,
@@ -73,7 +84,26 @@ class GuestCartController extends Controller
             $subtotal += $price * $quantity;
         }
 
-        // Get featured products for "show more products" section
+        $productsWithoutWeight = [];
+        foreach ($guestCart as $item) {
+            if (!isset($item['product_id'])) {
+                continue;
+            }
+            $product = VendorProduct::find($item['product_id']);
+            if (!$product) {
+                continue;
+            }
+            if (!is_numeric($product->weight) || (float) $product->weight < 0) {
+                $productsWithoutWeight[] = $product->name;
+            }
+        }
+        $productsWithoutWeight = array_unique($productsWithoutWeight);
+
+        // Get sponsored products first (for "You might also like" - sponsored at top)
+        $recommendationService = app(ProductRecommendationService::class);
+        $sponsoredProducts = $recommendationService->getSponsoredProducts(8);
+
+        // Get featured products for "show more products" section (if we need more)
         $featuredProducts = VendorProduct::where('approval_status', 'approved')
             ->whereIn('status', ['active', 'published'])
             ->whereHas('vendor')
@@ -96,6 +126,17 @@ class GuestCartController extends Controller
                     }
                 }
                 
+                $vendor = $product->vendor;
+                $vendorUser = $vendor?->user;
+
+                // Ensure vendor is always an object, never null or undefined
+                $vendorData = [
+                    'id' => $vendor?->id ?? null,
+                    'store_name' => $vendor?->store_name ?? 'N/A',
+                    'store_slug' => $vendor?->store_slug ?? null,
+                    'address' => $vendorUser?->address ?? null,
+                ];
+
                 return [
                     'id' => $product->id,
                     'name' => $product->name,
@@ -104,18 +145,20 @@ class GuestCartController extends Controller
                     'sale_price' => $product->sale_price,
                     'image' => $firstImage ?: '/placeholder-product.jpg',
                     'images' => $images,
-                    'vendor' => [
-                        'id' => $product->vendor->id ?? null,
-                        'store_name' => $product->vendor->store_name ?? 'N/A',
-                    ],
+                    'vendor' => $vendor ? $vendorData : $vendorData,
                 ];
             });
+
+        $shippingSettings = ShippingSetting::get();
 
         return Inertia::render('guest/cart/Index', [
             'cartItems' => $cartItems,
             'subtotal' => $subtotal,
+            'tax_percentage' => (float) ($shippingSettings->tax_percentage ?? 7.5),
             'isGuest' => true,
+            'sponsoredProducts' => $sponsoredProducts,
             'featuredProducts' => $featuredProducts,
+            'productsWithoutWeight' => $productsWithoutWeight,
         ]);
     }
 

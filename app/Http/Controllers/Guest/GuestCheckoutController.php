@@ -5,8 +5,10 @@ namespace App\Http\Controllers\Guest;
 use App\Http\Controllers\Controller;
 use App\Models\GuestSession;
 use App\Models\VendorProduct;
+use App\Services\ProductRecommendationService;
 use App\Models\Buyer\BuyerOrder;
 use App\Models\Buyer\BuyerOrderItem;
+use App\Models\ShippingSetting;
 use App\Services\CouponService;
 use App\Services\DeliveryFeeService;
 use Illuminate\Http\Request;
@@ -72,14 +74,35 @@ class GuestCheckoutController extends Controller
             $subtotal += $price * $quantity;
         }
 
+        $productsWithoutWeight = [];
+        foreach ($cartItems as $item) {
+            $product = $item['product'] ?? null;
+            if (!$product) {
+                continue;
+            }
+            if (!is_numeric($product->weight) || (float) $product->weight < 0) {
+                $productsWithoutWeight[] = $product->name;
+            }
+        }
+        $productsWithoutWeight = array_unique($productsWithoutWeight);
+
         // Set guest token cookie - cookies are handled by middleware, but we set it here for consistency
         // The middleware InitializeGuestSession will also handle setting the cookie if needed
         $tokenCookie = cookie('guest_token', $guestSession->guest_token, 60 * 24 * 30);
 
+        $shippingSettings = ShippingSetting::get();
+
+        // Sponsored products for "You might also like" during checkout
+        $recommendationService = app(ProductRecommendationService::class);
+        $sponsoredProducts = $recommendationService->getSponsoredProducts(6);
+
         // Create Inertia response
         $inertiaResponse = Inertia::render('guest/checkout/Index', [
             'cartItems' => $cartItems,
+            'sponsoredProducts' => $sponsoredProducts,
             'subtotal' => $subtotal,
+            'tax_percentage' => (float) ($shippingSettings->tax_percentage ?? 7.5),
+            'productsWithoutWeight' => $productsWithoutWeight,
             'guestSession' => [
                 'id' => $guestSession->id,
                 'guest_token' => $guestSession->guest_token,
@@ -106,12 +129,15 @@ class GuestCheckoutController extends Controller
             'phone' => 'required|string|max:20',
             'shipping_address' => 'required|array',
             'shipping_address.first_name' => 'required|string|max:255', // Full name stored in first_name
-            'shipping_address.address_line_1' => 'required|string|max:500',
+            'shipping_address.street_address' => 'required|string|max:500',
+            'shipping_address.closest_bus_stop' => 'required|string|max:255',
+            'shipping_address.address_line_1' => 'nullable|string|max:500', // From map/location, derived if empty
             'shipping_address.address_line_2' => 'nullable|string|max:500',
             'shipping_address.city' => 'required|string|max:255',
             'shipping_address.state' => 'required|string|max:255',
-            'shipping_address.postal_code' => 'required|string|max:20',
             'shipping_address.country' => 'required|string|max:255',
+            'shipping_address.latitude' => 'required|numeric|between:-90,90',
+            'shipping_address.longitude' => 'required|numeric|between:-180,180',
             'billing_address' => 'nullable|array',
             'payment_method' => 'required|string|in:stripe,flutterwave',
             'coupon_code' => 'nullable|string|max:50',
@@ -170,6 +196,21 @@ class GuestCheckoutController extends Controller
             return back()->withErrors(['cart' => 'Your cart is empty.']);
         }
 
+        $productsWithoutWeight = [];
+        foreach ($cartItems as $item) {
+            $product = $item->product ?? null;
+            if (!$product) {
+                continue;
+            }
+            if (!is_numeric($product->weight) || (float) $product->weight < 0) {
+                $productsWithoutWeight[] = $product->name;
+            }
+        }
+        $productsWithoutWeight = array_unique($productsWithoutWeight);
+        if (!empty($productsWithoutWeight)) {
+            return back()->withErrors(['cart' => 'Shipping cannot be calculated. The following product(s) do not have a weight set: ' . implode(', ', $productsWithoutWeight) . '. Please ask the vendor to add weight to these products, or remove them from your cart.']);
+        }
+
         // Group items by vendor
         $itemsByVendor = collect($cartItems)->groupBy(function ($item) {
             return $item->product->vendor_id;
@@ -178,20 +219,11 @@ class GuestCheckoutController extends Controller
         $orders = [];
         $allSubtotal = 0;
 
-        foreach ($itemsByVendor as $vendorUserId => $items) {
-            // Get vendor
-            $vendorUser = \App\Models\User::with('vendor')->find($vendorUserId);
-            if (!$vendorUser) {
-                continue;
-            }
-
-            $vendor = $vendorUser->vendor;
+        foreach ($itemsByVendor as $vendorId => $items) {
+            // Get vendor (product->vendor_id references vendors.id)
+            $vendor = \App\Models\Vendor::find($vendorId);
             if (!$vendor) {
-                $vendor = \App\Models\Vendor::create([
-                    'user_id' => $vendorUserId,
-                    'store_name' => $vendorUser->store_name ?? 'Store',
-                    'status' => 'active',
-                ]);
+                continue;
             }
 
             // Calculate totals
@@ -212,17 +244,40 @@ class GuestCheckoutController extends Controller
                 $couponResult = $couponService->validateCoupon($validated['coupon_code'], collect($cartItems), $subtotal);
                 
                 if ($couponResult['valid'] && $couponResult['coupon']) {
-                    if ($couponResult['coupon']->vendor_id === null || $couponResult['coupon']->vendor_id == $vendorUserId) {
+                    if ($couponResult['coupon']->vendor_id === null || $couponResult['coupon']->vendor_id == $vendor->id) {
                         $couponDiscount = $couponResult['discount'];
                         $couponId = $couponResult['coupon']->id;
                     }
                 }
             }
 
-            $tax = ($subtotal - $couponDiscount) * 0.075; // 7.5% tax
-            
-            // Calculate shipping cost
-            $shippingCost = $this->calculateShippingCost($validated['shipping_address'], $items);
+            $shippingSettings = ShippingSetting::get();
+            $taxRate = (float) ($shippingSettings->tax_percentage ?? 7.5) / 100;
+            $tax = ($subtotal - $couponDiscount) * $taxRate;
+
+            $totalWeightKg = 0;
+            foreach ($items as $cartItem) {
+                $product = $cartItem->product;
+                if ($product && $product->weight) {
+                    $weightKg = $this->convertWeightToKg((float) $product->weight, $product->weight_unit ?? 'kg');
+                    $totalWeightKg += $weightKg * $cartItem->quantity;
+                }
+            }
+            $totalWeightKg = round($totalWeightKg, 2);
+
+            // Calculate shipping: distance + weight + admin rules
+            $mapboxService = new \App\Services\MapboxShippingService();
+            $shippingResult = $mapboxService->calculateFromCoordinates(
+                (float) $validated['shipping_address']['latitude'],
+                (float) $validated['shipping_address']['longitude'],
+                $totalWeightKg
+            );
+            if (!$shippingResult['success']) {
+                return back()->withErrors(['shipping' => $shippingResult['error'] ?? 'Delivery address is outside our service area.']);
+            }
+            $shippingCost = $shippingResult['shipping_fee'];
+            $distanceKm = $shippingResult['distance_km'];
+            $estimatedDeliveryTime = $shippingResult['estimated_delivery_time'] ?? null;
             
             $total = ($subtotal - $couponDiscount) + $tax + $shippingCost;
 
@@ -244,30 +299,33 @@ class GuestCheckoutController extends Controller
                 'shipping_address' => [
                     'first_name' => $validated['shipping_address']['first_name'],
                     'last_name' => $validated['shipping_address']['first_name'], // Use first_name as full name
-                    'address_line_1' => $validated['shipping_address']['address_line_1'],
+                    'street_address' => $validated['shipping_address']['street_address'],
+                    'closest_bus_stop' => $validated['shipping_address']['closest_bus_stop'],
+                    'address_line_1' => $validated['shipping_address']['street_address'] . ', ' . $validated['shipping_address']['closest_bus_stop'] . ', ' . ($validated['shipping_address']['address_line_1'] ?? $validated['shipping_address']['city'] . ', ' . $validated['shipping_address']['state']),
                     'address_line_2' => $validated['shipping_address']['address_line_2'] ?? null,
                     'city' => $validated['shipping_address']['city'],
                     'state' => $validated['shipping_address']['state'],
-                    'postal_code' => $validated['shipping_address']['postal_code'],
                     'country' => $validated['shipping_address']['country'],
                 ],
+                'delivery_lat' => (float) $validated['shipping_address']['latitude'],
+                'delivery_lng' => (float) $validated['shipping_address']['longitude'],
+                'distance_km' => $distanceKm,
+                'estimated_delivery_time' => $estimatedDeliveryTime,
                 'billing_address' => $validated['billing_address'] ? [
                     'first_name' => $validated['billing_address']['first_name'],
                     'last_name' => $validated['billing_address']['first_name'], // Use first_name as full name
-                    'address_line_1' => $validated['billing_address']['address_line_1'],
+                    'address_line_1' => $validated['billing_address']['address_line_1'] ?? '',
                     'address_line_2' => $validated['billing_address']['address_line_2'] ?? null,
-                    'city' => $validated['billing_address']['city'],
-                    'state' => $validated['billing_address']['state'],
-                    'postal_code' => $validated['billing_address']['postal_code'],
-                    'country' => $validated['billing_address']['country'],
+                    'city' => $validated['billing_address']['city'] ?? '',
+                    'state' => $validated['billing_address']['state'] ?? '',
+                    'country' => $validated['billing_address']['country'] ?? 'Nigeria',
                 ] : [
                     'first_name' => $validated['shipping_address']['first_name'],
                     'last_name' => $validated['shipping_address']['first_name'], // Use first_name as full name
-                    'address_line_1' => $validated['shipping_address']['address_line_1'],
-                    'address_line_2' => $validated['shipping_address']['address_line_2'] ?? null,
+                    'address_line_1' => $validated['shipping_address']['street_address'] . ', ' . $validated['shipping_address']['closest_bus_stop'] . ', ' . ($validated['shipping_address']['address_line_1'] ?? $validated['shipping_address']['city'] . ', ' . $validated['shipping_address']['state']),
+                    'address_line_2' => null,
                     'city' => $validated['shipping_address']['city'],
                     'state' => $validated['shipping_address']['state'],
-                    'postal_code' => $validated['shipping_address']['postal_code'],
                     'country' => $validated['shipping_address']['country'],
                 ],
                 'subtotal' => $subtotal,
@@ -357,18 +415,14 @@ class GuestCheckoutController extends Controller
         return redirect()->route('guest.payment.initialize', $params);
     }
 
-    /**
-     * Calculate shipping cost
-     */
-    protected function calculateShippingCost(array $address, $items): float
+
+    protected function convertWeightToKg(float $weight, string $unit): float
     {
-        // Simplified shipping calculation
-        // In production, use proper distance calculation and delivery fee service
-        $baseFee = 500; // Base delivery fee
-        $perItemFee = 200; // Per item fee
-        
-        $totalItems = collect($items)->sum('quantity');
-        return $baseFee + ($perItemFee * $totalItems);
+        return match (strtolower($unit)) {
+            'kg' => $weight,
+            'g' => $weight / 1000,
+            default => $weight,
+        };
     }
 
     /**

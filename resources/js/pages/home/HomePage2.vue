@@ -2,6 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Head, Link, router, usePage } from '@inertiajs/vue3'
 import { toast } from 'vue-sonner'
+import Dialog from '@/components/ui/dialog.vue'
+import DialogContent from '@/components/ui/dialog-content.vue'
+import DialogHeader from '@/components/ui/dialog-header.vue'
+import DialogTitle from '@/components/ui/dialog-title.vue'
+import CustomizerBannerRenderer from '@/components/banner/CustomizerBannerRenderer.vue'
+import { collectFontValuesFromConfig, getGoogleFontsUrlForFontValues } from '@/lib/bannerFonts'
+import { PLACEHOLDER_PRODUCT } from '@/lib/constants'
 
 const page = usePage()
 const logoSrc = computed(() => {
@@ -20,11 +27,21 @@ const props = defineProps({
   departmentCategories: { type: Array, default: () => [] },
   heroSlides: { type: Array, default: () => [] },
   heroSideBanners: { type: Array, default: () => [] },
+  heroMainSliderDimensions: {
+    type: Object,
+    default: () => ({ desktop: { width: 1200, height: 550 }, mobile: { width: 540, height: 360 } }),
+  },
   jobsPreview: { type: Array, default: () => [] },
   logisticsAgentsPreview: { type: Array, default: () => [] },
   flashSales: { type: Array, default: () => [] },
   categoryProducts: { type: Array, default: () => [] },
   selectedCategorySlug: { type: String, default: null },
+  homepagePromotions: { type: Array, default: () => [] },
+  featuredProducts: { type: Array, default: () => [] },
+  topProducts: { type: Array, default: () => [] },
+  homepageSections: { type: Array, default: () => [] },
+  sponsoredProducts: { type: Array, default: () => [] },
+  recommendedProducts: { type: Array, default: () => [] },
 })
 
 const cartCount = ref(props.cartCount)
@@ -34,7 +51,10 @@ const cartDrawerOpen = ref(false)
 const showCartSidebar = ref(false)
 const cartHoverTimer = ref(null)
 const isDesktop = ref(false)
+const isTablet = ref(false)
 const isMobileHeaderCollapsed = ref(false)
+const heroMainRef = ref(null)
+const heroMainSize = ref({ width: 0, height: 0 })
 
 // Autocomplete search state
 const searchQuery = ref('')
@@ -51,6 +71,7 @@ const currentPath = computed(() => {
 
 const updateIsDesktop = () => {
   isDesktop.value = window.innerWidth >= 1024
+  isTablet.value = window.innerWidth >= 768 && window.innerWidth < 1024
 }
 const updateMobileHeaderCollapsed = () => {
   // Only collapse on mobile/tablet widths (mobile header is shown < md)
@@ -139,13 +160,43 @@ const handleGoogleCredentialResponse = (response) => {
   }
 }
 
+let heroMainResizeObserver = null
 onMounted(() => {
   updateIsDesktop()
   updateMobileHeaderCollapsed()
   window.addEventListener('resize', updateIsDesktop)
   window.addEventListener('scroll', updateMobileHeaderCollapsed, { passive: true })
-  
-  // Check for Google sign-in after a short delay to ensure page is loaded
+  // Load Google Fonts used by hero customizer banners so text/buttons use exact font from customizer
+  const heroSlidesList = props.heroSlides || []
+  const fontValues = new Set()
+  heroSlidesList.forEach((s) => {
+    if (s.type === 'customizer' && s.customizer_config) {
+      collectFontValuesFromConfig(s.customizer_config).forEach((v) => fontValues.add(v))
+    }
+  })
+  const fontUrl = getGoogleFontsUrlForFontValues([...fontValues])
+  if (fontUrl) {
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = fontUrl
+    document.head.appendChild(link)
+  }
+  if (heroMainRef.value && typeof ResizeObserver !== 'undefined') {
+    heroMainResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry && entry.contentRect) {
+        heroMainSize.value = { width: entry.contentRect.width, height: entry.contentRect.height }
+      }
+    })
+    heroMainResizeObserver.observe(heroMainRef.value)
+  } else if (heroMainRef.value) {
+    heroMainSize.value = { width: heroMainRef.value.offsetWidth || 0, height: heroMainRef.value.offsetHeight || 0 }
+  }
+  setTimeout(() => {
+    if (heroMainRef.value) {
+      heroMainSize.value = { width: heroMainRef.value.offsetWidth || 0, height: heroMainRef.value.offsetHeight || 0 }
+    }
+  }, 100)
   setTimeout(() => {
     if (!isAuthenticated.value) {
       checkGoogleSignIn()
@@ -155,6 +206,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateIsDesktop)
   window.removeEventListener('scroll', updateMobileHeaderCollapsed)
+  if (heroMainResizeObserver && heroMainRef.value) {
+    heroMainResizeObserver.disconnect()
+    heroMainResizeObserver = null
+  }
 })
 
 const cartItemsList = computed(() => (Array.isArray(props.cartItems) ? props.cartItems : []))
@@ -194,6 +249,34 @@ const showAccountMenu = ref(false)
 const showCategoriesMenu = ref(false)
 const showLanguageMenu = ref(false)
 const showJobsMenu = ref(false)
+
+// Slider state for homepage sections
+const sectionSliderIndex = ref({})
+const featuredSliderIndex = ref(0)
+
+// Calculate items per view for featured products slider
+const featuredItemsPerView = computed(() => {
+  if (isDesktop.value) return 4
+  if (isTablet.value) return 2
+  return 1
+})
+
+// Calculate max index for featured slider
+const maxFeaturedSliderIndex = computed(() => {
+  const total = props.featuredProducts?.length || 0
+  return Math.max(0, Math.ceil(total / featuredItemsPerView.value) - 1)
+})
+
+const featuredSliderTransform = computed(() => {
+  const pct = featuredSliderIndex.value * (100 / featuredItemsPerView.value)
+  return `translateX(-${pct}%)`
+})
+
+const featuredItemWidth = computed(() => {
+  const pct = 100 / featuredItemsPerView.value
+  const gap = (featuredItemsPerView.value - 1) * 16 / featuredItemsPerView.value
+  return `calc(${pct}% - ${gap}px)`
+})
 const showLogisticsMenu = ref(false)
 const showMobileCategoriesMenu = ref(false)
 const hoveredMenuCategoryKey = ref(null)
@@ -283,6 +366,117 @@ const isHistoryImageLoaded = (productId) => {
   return historyImagesLoaded.value[productId] !== false
 }
 
+// Sidebar: notifications
+const showSidebarNotifications = ref(false)
+const notifications = ref([])
+const unreadNotificationCount = ref(0)
+const loadingNotifications = ref(false)
+const fetchNotifications = async () => {
+  if (!isAuthenticated.value || loadingNotifications.value) return
+  loadingNotifications.value = true
+  try {
+    const res = await fetch('/buyer/notifications?limit=10', {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      const data = await res.json()
+      notifications.value = data.notifications || []
+      unreadNotificationCount.value = data.unreadCount ?? 0
+    }
+  } catch (e) {
+    console.error('Fetch notifications:', e)
+  } finally {
+    loadingNotifications.value = false
+  }
+}
+
+// Sidebar: categories hover
+const showSidebarCategories = ref(false)
+let sidebarCategoriesTimer = null
+const showSidebarCategoriesMenu = () => {
+  if (sidebarCategoriesTimer) clearTimeout(sidebarCategoriesTimer)
+  showSidebarCategories.value = true
+}
+const hideSidebarCategoriesMenu = () => {
+  sidebarCategoriesTimer = setTimeout(() => { showSidebarCategories.value = false }, 180)
+}
+
+// Sidebar: history hover (latest 10)
+const showSidebarHistory = ref(false)
+let sidebarHistoryTimer = null
+const showSidebarHistoryMenu = () => {
+  if (sidebarHistoryTimer) clearTimeout(sidebarHistoryTimer)
+  if (isAuthenticated.value && browsingHistory.value.length === 0) fetchBrowsingHistory()
+  showSidebarHistory.value = true
+}
+const hideSidebarHistoryMenu = () => {
+  sidebarHistoryTimer = setTimeout(() => { showSidebarHistory.value = false }, 180)
+}
+
+// Sidebar: orders hover flyout
+const showSidebarOrders = ref(false)
+const orders = ref([])
+const loadingOrders = ref(false)
+let sidebarOrdersTimer = null
+const fetchOrders = async () => {
+  if (!isAuthenticated.value || loadingOrders.value) return
+  loadingOrders.value = true
+  try {
+    const res = await fetch('/buyer/orders?limit=20', {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      const data = await res.json()
+      orders.value = data.orders || []
+    }
+  } catch (e) {
+    console.error('Fetch orders:', e)
+  } finally {
+    loadingOrders.value = false
+  }
+}
+const showSidebarOrdersMenu = () => {
+  if (sidebarOrdersTimer) clearTimeout(sidebarOrdersTimer)
+  showSidebarOrders.value = true
+  if (isAuthenticated.value && orders.value.length === 0) fetchOrders()
+}
+const hideSidebarOrdersMenu = () => {
+  sidebarOrdersTimer = setTimeout(() => { showSidebarOrders.value = false }, 180)
+}
+const formatTime = (dateString) => {
+  if (!dateString) return ''
+  const d = new Date(dateString)
+  const now = new Date()
+  const diff = now - d
+  const m = Math.floor(diff / 60000)
+  const h = Math.floor(diff / 3600000)
+  const day = Math.floor(diff / 86400000)
+  if (m < 1) return 'Just now'
+  if (m < 60) return `${m}m ago`
+  if (h < 24) return `${h}h ago`
+  if (day < 7) return `${day}d ago`
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+const getOrderStatusColor = (status) => {
+  const map = {
+    pending: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300',
+    processing: 'bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-300',
+    picked: 'bg-purple-100 text-purple-800 dark:bg-purple-900/20 dark:text-purple-300',
+    shipped: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/20 dark:text-indigo-300',
+    delivered: 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300',
+    completed: 'bg-gray-100 text-gray-800 dark:bg-gray-900/20 dark:text-gray-300',
+    cancelled: 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300',
+  }
+  return map[status] || map.pending
+}
+const slugify = (s) => (s || '').toString().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')
+const onSidebarNotificationsEnter = () => {
+  showSidebarNotifications.value = true
+  if (isAuthenticated.value) fetchNotifications()
+}
+
 const formatCurrency = (amount) => {
   const n = Number(amount)
   if (Number.isNaN(n)) return '₦0'
@@ -340,10 +534,20 @@ const onDocClick = (e) => {
   closeAllMenus()
 }
 
-onMounted(() => document.addEventListener('click', onDocClick))
+let notificationsPollInterval = null
+onMounted(() => {
+  document.addEventListener('click', onDocClick)
+  if (isAuthenticated.value) {
+    fetchNotifications()
+    notificationsPollInterval = setInterval(fetchNotifications, 60000)
+  }
+})
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
   Object.values(hoverCloseTimers).forEach((t) => t && clearTimeout(t))
+  if (sidebarCategoriesTimer) clearTimeout(sidebarCategoriesTimer)
+  if (sidebarHistoryTimer) clearTimeout(sidebarHistoryTimer)
+  if (notificationsPollInterval) clearInterval(notificationsPollInterval)
 })
 
 // --------------------
@@ -383,11 +587,23 @@ const formatMoney = (amount) => {
   return `₦${n.toFixed(2)}`
 }
 
+// Format price for section products - never show 'single' or 'range' (backend metadata)
+const formatSectionPrice = (p) => {
+  if (!p) return ''
+  const min = p.price_min ?? p.price ?? 0
+  const max = p.price_max
+  if (p.price_display === 'range' && max != null && max > min) {
+    return `From ${formatMoney(min)}`
+  }
+  return formatMoney(min)
+}
+
 // --------------------
 // Autocomplete Search
 // --------------------
 const fetchSearchSuggestions = async (query) => {
-  if (query.length < 3) {
+  const trimmed = (query || '').trim()
+  if (trimmed.length < 2) {
     searchSuggestions.value = []
     showSuggestions.value = false
     isSearching.value = false
@@ -403,7 +619,7 @@ const fetchSearchSuggestions = async (query) => {
   searchDebounceTimer = setTimeout(async () => {
     isSearching.value = true
     try {
-      const response = await fetch(`/products/autocomplete?q=${encodeURIComponent(query)}`)
+      const response = await fetch(`/products/autocomplete?q=${encodeURIComponent(trimmed)}`)
       if (response.ok) {
         const data = await response.json()
         searchSuggestions.value = data || []
@@ -464,7 +680,7 @@ const handleSearchKeydown = (event) => {
 }
 
 const getImageUrl = (image) => {
-  if (!image) return '/placeholder-product.jpg'
+  if (!image) return PLACEHOLDER_PRODUCT
   if (typeof image === 'string') {
     if (image.startsWith('http') || image.startsWith('/storage/') || image.startsWith('/')) {
       return image
@@ -478,7 +694,7 @@ const getImageUrl = (image) => {
     }
     return `/storage/${url}`
   }
-  return '/placeholder-product.jpg'
+  return PLACEHOLDER_PRODUCT
 }
 
 // --------------------
@@ -638,6 +854,27 @@ const logisticsMenuItems = computed(() => {
 // --------------------
 const heroSlides = computed(() => {
   const list = Array.isArray(props.heroSlides) ? props.heroSlides : []
+  // Debug: Log banner data in development
+  if (process.env.NODE_ENV === 'development' && list.length > 0) {
+    console.log('Hero Slides Data:', list)
+    list.forEach((slide, idx) => {
+      if (slide.type === 'customizer') {
+        console.log(`Slide ${idx} (Customizer):`, {
+          hasConfig: !!slide.customizer_config,
+          configKeys: slide.customizer_config ? Object.keys(slide.customizer_config) : [],
+          textElements: slide.customizer_config?.textElements?.length || 0,
+          buttons: slide.customizer_config?.buttons?.length || 0,
+        })
+      } else {
+        console.log(`Slide ${idx} (Standard):`, {
+          title: slide.title,
+          subtitle: slide.subtitle,
+          discount: slide.discount,
+          buttonText: slide.buttonText,
+        })
+      }
+    })
+  }
   if (list.length > 0) return list
   // Default beautiful slides with online images
   return [
@@ -701,48 +938,87 @@ const heroSlides = computed(() => {
   ]
 })
 
+// Always 2 slots: index 0 = Hero Right Side Top, index 1 = Hero Right Side Bottom
 const heroSideBanners = computed(() => {
   const list = Array.isArray(props.heroSideBanners) ? props.heroSideBanners : []
-  if (list.length > 0) return list
-  return [
-    {
-      image: 'https://images.unsplash.com/photo-1522335789203-aabd1fc54bc9?auto=format&fit=crop&w=1200&q=80',
-      title: 'Beauty Picks',
-      description: 'Glow up with trending cosmetics',
-      buttonText: 'Shop Beauty',
-      buttonLink: '/products?category=cosmetics',
-    },
-    {
-      image: 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=1200&q=80',
-      title: 'Daily Deals',
-      description: 'Fresh discounts updated daily',
-      buttonText: 'Explore Deals',
-      buttonLink: '/products',
-    },
-  ]
+  const fallbackTop = {
+    image: 'https://images.unsplash.com/photo-1522335789203-aabd1fc54bc9?auto=format&fit=crop&w=1200&q=80',
+    title: 'Beauty Picks',
+    description: 'Glow up with trending cosmetics',
+    buttonText: 'Shop Beauty',
+    buttonLink: '/products?category=cosmetics',
+  }
+  const fallbackBottom = {
+    image: 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=1200&q=80',
+    title: 'Daily Deals',
+    description: 'Fresh discounts updated daily',
+    buttonText: 'Explore Deals',
+    buttonLink: '/products',
+  }
+  if (list.length >= 2) return list
+  if (list.length === 1) return [list[0], null]
+  return [fallbackTop, fallbackBottom]
 })
 
 const getHeroSlideImage = (slide) => {
   if (!slide) return null
+  // For customizer banners, use mobile image if available and on mobile
+  if (slide.type === 'customizer') {
+    return (!isDesktop.value && slide.image_mobile) ? slide.image_mobile : slide.image
+  }
+  // For standard banners
   return (!isDesktop.value && slide.image_mobile) ? slide.image_mobile : slide.image
 }
 
 const heroSlideIndex = ref(0)
+const heroSlideVisitKey = ref(0) // Incremented when slide changes so customizer animations re-run on the active slide
 const isHeroSliderPaused = ref(false)
 let heroCarouselInterval = null
 
 const nextHeroSlide = () => {
   const len = heroSlides.value.length || 1
   heroSlideIndex.value = (heroSlideIndex.value + 1) % len
+  heroSlideVisitKey.value += 1
 }
 
 const prevHeroSlide = () => {
   const len = heroSlides.value.length || 1
   heroSlideIndex.value = (heroSlideIndex.value - 1 + len) % len
+  heroSlideVisitKey.value += 1
 }
 
 const goToHeroSlide = (index) => {
+  if (heroSlideIndex.value === index) return
   heroSlideIndex.value = index
+  heroSlideVisitKey.value += 1
+}
+
+// Promotions slider
+const promoIndex = ref(0)
+const promoVisible = computed(() => (isDesktop.value ? 3 : 1))
+const promoTotalPages = computed(() => {
+  const list = props.homepagePromotions || []
+  const v = promoVisible.value
+  return v > 0 ? Math.ceil(list.length / v) : 1
+})
+const goPromoPrev = () => {
+  promoIndex.value = (promoIndex.value - 1 + promoTotalPages.value) % promoTotalPages.value
+}
+const goPromoNext = () => {
+  promoIndex.value = (promoIndex.value + 1) % promoTotalPages.value
+}
+const promoDotActive = (pageIndex) => promoIndex.value === pageIndex
+const badgeColorClass = (color) => {
+  const map = {
+    'orange-500': 'bg-orange-500/90',
+    'pink-500': 'bg-pink-500/90',
+    'blue-500': 'bg-blue-500/90',
+    'red-500': 'bg-red-500/90',
+    'green-500': 'bg-green-500/90',
+    'purple-500': 'bg-purple-500/90',
+  }
+  const key = (color || 'orange-500').replace(/^bg-/, '')
+  return map[key] || 'bg-orange-500/90'
 }
 
 const pauseHeroSlider = () => {
@@ -777,6 +1053,19 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (heroCarouselInterval) clearInterval(heroCarouselInterval)
+})
+
+// Hero main slider design dimensions (same as admin customizer / Main Hero Slider slot)
+const heroDesignDimensions = computed(() => {
+  const dims = props.heroMainSliderDimensions || { desktop: { width: 1200, height: 550 }, mobile: { width: 540, height: 360 } }
+  return isDesktop.value ? (dims.desktop || { width: 1200, height: 550 }) : (dims.mobile || { width: 540, height: 360 })
+})
+// Scale so banner height fits exactly the left big banner container (width may overflow and is centered + clipped)
+const heroBannerScale = computed(() => {
+  const size = heroMainSize.value
+  const d = heroDesignDimensions.value
+  if (!d?.height || size.height <= 0) return 1
+  return size.height / d.height
 })
 
 const activeHeroSlide = computed(() => {
@@ -859,19 +1148,33 @@ const isExpired = (targetMs) => {
   return targetMs <= nowMs.value
 }
 
-// Get flash sale products from props
+// Get all flash sales and their products from props
 const flashSaleData = computed(() => {
   if (!props.flashSales || props.flashSales.length === 0) return null
-  return props.flashSales[0] // Get first flash sale
+  // Return the first flash sale for title/header, but we'll collect products from all
+  return props.flashSales[0]
 })
 
+// Collect ALL approved flash sale products from ALL flash sales
 const flashItems = computed(() => {
-  if (!flashSaleData.value || !flashSaleData.value.products || flashSaleData.value.products.length === 0) return []
+  if (!props.flashSales || props.flashSales.length === 0) return []
   
   const now = Date.now()
+  const allProducts = []
+  
+  // Collect products from all flash sales
+  props.flashSales.forEach(flashSale => {
+    if (flashSale && flashSale.products && Array.isArray(flashSale.products)) {
+      flashSale.products.forEach(product => {
+        allProducts.push(product)
+      })
+    }
+  })
+  
+  if (allProducts.length === 0) return []
   
   // Filter out expired products and map remaining products
-  return flashSaleData.value.products
+  return allProducts
     .filter(product => {
       // Check if product has expired
       if (product.end_time_timestamp) {
@@ -898,12 +1201,14 @@ const flashItems = computed(() => {
               ? (product.images[0].url.startsWith('http') || product.images[0].url.startsWith('/')
                   ? product.images[0].url
                   : `/storage/${product.images[0].url}`)
-              : '/placeholder-product.jpg'))
-      : '/placeholder-product.jpg'
+              : PLACEHOLDER_PRODUCT))
+      : PLACEHOLDER_PRODUCT
     
     // Calculate stock percentage
-    const stockLeft = product.quantity_allocated > 0 
-      ? (product.quantity_remaining / product.quantity_allocated) 
+    const quantityAllocated = product.quantity_allocated || 0
+    const quantityRemaining = product.quantity_remaining || 0
+    const stockLeft = quantityAllocated > 0 
+      ? (quantityRemaining / quantityAllocated) 
       : 0
     
     // Get prices - handle variable products
@@ -974,14 +1279,24 @@ const flashItems = computed(() => {
   })
 })
 
-const topProducts = computed(() => ([
-  { name: 'Premium Noise-Cancelling Headphones', price: 199.99, rating: 4.0, reviews: 1200, image: '/storage/product_images/efbAra61l9vP0J50DIKSTkLrWq7owbpArugN1FkK.png' },
-  { name: 'Ergonomic Office Chair', price: 249.99, rating: 4.0, reviews: 850, image: '/storage/product_images/EwBIz2hMvjrZGMxTundSQx1AZqJLcDsE1n6bincH.png' },
-  { name: '4K Smart TV 55-inch', price: 599.99, rating: 4.0, reviews: 2100, image: '/storage/product_images/EyniRRHwLYdxBBFJ6F1tgqsS1Bxr5U8pHTBF2BA1.png' },
-  { name: 'Professional DSLR Camera Kit', price: 899.99, rating: 4.0, reviews: 600, image: '/storage/product_images/NS1KbI1BmqsZqyAY0vktn3RZRqgxMKZ0BCsKQnfA.png' },
-  { name: 'High-Performance Laptop', price: 1299.99, rating: 4.0, reviews: 950, image: '/storage/product_images/tivMRYEIcg42ZHnY34TKaArQhR87XiFqqmjGaAFc.png' },
-  { name: 'Smart Home Security System', price: 349.99, rating: 4.0, reviews: 720, image: '/storage/product_images/Umr45pSs3a9cQMeXYot6JQrNilhPVif4gokpb2bs.png' },
-]))
+// Use top products from props (admin-set is_top_product)
+const topProducts = computed(() => {
+  if (props.topProducts && props.topProducts.length > 0) {
+    return props.topProducts.map(p => ({
+      id: p.id,
+      name: p.name,
+      slug: p.slug,
+      price: p.price || p.price_min || 0,
+      oldPrice: p.oldPrice || null,
+      price_display: p.price_display || `₦${(p.price || p.price_min || 0).toLocaleString()}`,
+      image: p.image || PLACEHOLDER_PRODUCT,
+      rating: p.rating || 4.0,
+      reviews: p.reviews || 0,
+      vendor: p.vendor || {},
+    }))
+  }
+  return []
+})
 
 // --------------------
 // Browse by category (swipeable ribbon + filtered products)
@@ -1224,7 +1539,7 @@ const visibleBrowseProducts = computed(() => {
       slug: p.slug,
       price: p.price || p.price_min || 0,
       oldPrice: p.oldPrice || p.price_max || null,
-      image: p.image || '/placeholder-product.jpg',
+      image: p.image || PLACEHOLDER_PRODUCT,
       rating: p.rating || 4.0,
       reviews: p.reviews || 0,
       vendor: p.vendor,
@@ -1250,39 +1565,35 @@ const closeProductModal = () => {
   modalProduct.value = null
 }
 
+// Cart URL: guest/cart for guests, buyer/cart for authenticated buyers
+const cartUrl = computed(() => (isAuthenticated.value ? '/buyer/cart' : '/guest/cart'))
+// Checkout URL: guest/checkout for guests, buyer flow for authenticated
+const checkoutUrl = computed(() => (isAuthenticated.value ? '/buyer/cart' : '/guest/checkout'))
+
 const addToCartPreview = (product) => {
   if (!product || !product.id) {
     toast.error('Invalid product', { description: 'Product information is missing', duration: 3000 })
     return
   }
 
-  // Check authentication
-  if (!isAuthenticated.value) {
-    toast.error('Please login', { description: 'You need to be logged in to add items to cart', duration: 3000 })
-    router.visit('/buyer/login')
-    return
+  const url = cartUrl.value
+  const payload = {
+    product_id: product.id,
+    quantity: 1,
+    ...(product.variation_id ? { variation_id: product.variation_id } : {}),
   }
 
-  const cartUrl = '/buyer/cart'
-  
-  router.post(cartUrl, {
-    product_id: product.id,
-    quantity: 1
-  }, {
+  router.post(url, payload, {
     preserveScroll: true,
     preserveState: true,
     onSuccess: (responsePage) => {
-      // Update cart count
-      const newCartCount = responsePage.props.cartCount ?? cartCount.value + 1
+      const newCartCount = responsePage?.props?.cartCount ?? cartCount.value + 1
       cartCount.value = newCartCount
-      
-      // Reload cart items for sidebar
       router.reload({
         only: ['cartItems', 'cartSubtotal', 'cartCount'],
         preserveScroll: true,
         preserveState: true,
       })
-      
       toast.success('Item added to cart!', {
         description: `${product.name || 'Product'} has been added to your cart`,
         duration: 3000,
@@ -1290,10 +1601,10 @@ const addToCartPreview = (product) => {
     },
     onError: (errors) => {
       toast.error('Failed to add item to cart', {
-        description: errors.product?.[0] || errors.message || 'Please try again',
+        description: errors?.product?.[0] || errors?.message || 'Please try again',
         duration: 3000,
       })
-    }
+    },
   })
 }
 
@@ -1499,14 +1810,6 @@ const subcategoryIcon = (label) => {
   return 'bi-chevron-right'
 }
 
-function slugify(s) {
-  return String(s || '')
-    .toLowerCase()
-    .replace(/&/g, 'and')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '')
-}
-
 // Curated (max 12) to avoid duplicates/overlapping categories in the dropdown
 const CATEGORY_SEED = [
   { name: 'Electronics & Gadgets', sub: [] },
@@ -1592,31 +1895,191 @@ const hideMenuSubcategories = (delay = 200) => {
     <!-- Fixed Sidebar -->
     <aside class="imart-sidebar hidden lg:flex">
       <div class="imart-sidebar-inner">
-        <button type="button" class="imart-sidebar-icon" aria-label="Home" title="Home">
+        <Link href="/" class="imart-sidebar-icon" aria-label="Home" title="Home">
           <i class="bi bi-house-door"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Search" title="Search">
+        </Link>
+        <Link href="/products" class="imart-sidebar-icon" aria-label="Search" title="Search">
           <i class="bi bi-search"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Notifications" title="Notifications">
-          <i class="bi bi-bell"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Gifts" title="Gifts">
-          <i class="bi bi-gift"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Flash Deals" title="Flash Deals">
-          <i class="bi bi-lightning-charge"></i>
-        </button>
+        </Link>
+        <div class="relative">
+          <button
+            type="button"
+            class="imart-sidebar-icon relative"
+            aria-label="Notifications"
+            title="Notifications"
+            @mouseenter="onSidebarNotificationsEnter"
+            @mouseleave="showSidebarNotifications = false"
+          >
+            <i class="bi bi-bell"></i>
+            <span v-if="isAuthenticated && unreadNotificationCount > 0" class="imart-sidebar-badge">
+              {{ unreadNotificationCount > 9 ? '9+' : unreadNotificationCount }}
+            </span>
+          </button>
+          <div
+            v-if="showSidebarNotifications && isAuthenticated"
+            class="imart-sidebar-flyout"
+            @mouseenter="showSidebarNotifications = true"
+            @mouseleave="showSidebarNotifications = false"
+          >
+            <div class="imart-sidebar-flyout-header">
+              <span class="font-bold text-gray-900">Notifications</span>
+              <Link href="/buyer/notifications" class="text-sm text-orange-600 hover:text-orange-700">View all</Link>
+            </div>
+            <div v-if="loadingNotifications" class="p-4 text-center text-gray-500 text-sm">Loading...</div>
+            <div v-else-if="notifications.length === 0" class="p-4 text-center text-gray-500 text-sm">No notifications</div>
+            <div v-else class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <div
+                v-for="n in notifications.slice(0, 5)"
+                :key="n.id"
+                class="p-3 hover:bg-gray-50 cursor-pointer text-left"
+                @click="router.visit(n.link || '/buyer/notifications'); showSidebarNotifications = false"
+              >
+                <p class="text-sm font-medium text-gray-900 truncate">{{ n.title || n.message }}</p>
+                <p class="text-xs text-gray-500 mt-0.5">{{ formatTime(n.created_at) }}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="relative">
+          <button
+            type="button"
+            class="imart-sidebar-icon"
+            aria-label="Categories"
+            title="Categories"
+            @mouseenter="showSidebarCategoriesMenu"
+            @mouseleave="hideSidebarCategoriesMenu"
+          >
+            <i class="bi bi-grid-3x3-gap"></i>
+          </button>
+          <div
+            v-if="showSidebarCategories && (menuCategories?.length || 0) > 0"
+            class="imart-sidebar-flyout imart-sidebar-flyout--wide"
+            @mouseenter="showSidebarCategoriesMenu"
+            @mouseleave="hideSidebarCategoriesMenu"
+          >
+            <div class="imart-sidebar-flyout-header">
+              <span class="font-bold text-gray-900">Categories</span>
+            </div>
+            <div class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <Link
+                v-for="c in menuCategories"
+                :key="c.key"
+                :href="`/products?category=${encodeURIComponent(c.slug || slugify(c.name) || c.key)}`"
+                class="flex items-center gap-2 p-3 hover:bg-gray-50 text-gray-800 text-sm font-medium"
+                @click="showSidebarCategories = false"
+              >
+                <i v-if="c.icon" class="bi text-gray-600" :class="c.icon"></i>
+                <span class="truncate">{{ c.name }}</span>
+              </Link>
+            </div>
+          </div>
+        </div>
+        <div class="relative">
+          <button
+            type="button"
+            class="imart-sidebar-icon"
+            aria-label="History"
+            title="Recently viewed"
+            @mouseenter="showSidebarHistoryMenu"
+            @mouseleave="hideSidebarHistoryMenu"
+          >
+            <i class="bi bi-clock-history"></i>
+          </button>
+          <div
+            v-if="showSidebarHistory"
+            class="imart-sidebar-flyout imart-sidebar-flyout--wide"
+            @mouseenter="showSidebarHistoryMenu"
+            @mouseleave="hideSidebarHistoryMenu"
+          >
+            <div class="imart-sidebar-flyout-header flex justify-between items-center">
+              <span class="font-bold text-gray-900">Recently viewed</span>
+              <Link v-if="isAuthenticated" href="/buyer/history" class="text-sm text-orange-600 hover:text-orange-700">View all</Link>
+            </div>
+            <div v-if="!isAuthenticated" class="p-4 text-center text-gray-500 text-sm">Log in to see your history</div>
+            <div v-else-if="loadingHistory" class="p-4 text-center text-gray-500 text-sm">Loading...</div>
+            <div v-else-if="browsingHistory.length === 0" class="p-4 text-center text-gray-500 text-sm">No recent views</div>
+            <div v-else class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <div
+                v-for="p in browsingHistory.slice(0, 10)"
+                :key="p.id"
+                class="flex items-center gap-3 p-3 hover:bg-gray-50 cursor-pointer"
+                @click="router.visit(`/products/${p.slug}`); showSidebarHistory = false"
+              >
+                <img :src="p.image || PLACEHOLDER_PRODUCT" :alt="p.name" class="w-12 h-12 object-cover rounded flex-shrink-0" />
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-medium text-gray-900 truncate">{{ p.name }}</p>
+                  <p class="text-xs text-orange-600 font-semibold">{{ formatCurrency(getMinPrice(p)) }}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="relative">
+          <button
+            type="button"
+            class="imart-sidebar-icon"
+            aria-label="Orders"
+            title="My orders"
+            @mouseenter="showSidebarOrdersMenu"
+            @mouseleave="hideSidebarOrdersMenu"
+          >
+            <i class="bi bi-bag-check"></i>
+          </button>
+          <div
+            v-if="showSidebarOrders"
+            class="imart-sidebar-flyout imart-sidebar-flyout--wide"
+            @mouseenter="showSidebarOrdersMenu"
+            @mouseleave="hideSidebarOrdersMenu"
+          >
+            <div class="imart-sidebar-flyout-header flex justify-between items-center">
+              <span class="font-bold text-gray-900">My Orders</span>
+              <Link v-if="isAuthenticated" href="/buyer/orders" class="text-sm text-orange-600 hover:text-orange-700">View all</Link>
+            </div>
+            <div v-if="!isAuthenticated" class="p-4 text-center text-gray-500 text-sm">
+              <p class="mb-3">Log in to view your orders</p>
+              <div class="flex gap-2 justify-center">
+                <Link href="/buyer/login" class="px-3 py-1.5 bg-orange-600 text-white rounded-lg text-sm hover:bg-orange-700">Login</Link>
+                <Link href="/buyer/register" class="px-3 py-1.5 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">Register</Link>
+              </div>
+            </div>
+            <div v-else-if="loadingOrders" class="p-4 text-center text-gray-500 text-sm">Loading orders...</div>
+            <div v-else-if="orders.length === 0" class="p-4 text-center text-gray-500 text-sm">
+              <i class="bi bi-bag-x text-2xl mb-2 block text-gray-400"></i>
+              <p class="mb-2">No orders yet</p>
+              <Link href="/products" class="text-sm text-orange-600 hover:text-orange-700">Browse products</Link>
+            </div>
+            <div v-else class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <div
+                v-for="order in orders"
+                :key="order.id"
+                class="flex flex-col gap-2 p-3 hover:bg-gray-50 cursor-pointer"
+                @click="router.visit(`/buyer/orders/${order.id}`); showSidebarOrders = false"
+              >
+                <div class="flex justify-between items-start">
+                  <p class="font-semibold text-gray-900 text-sm">Order #{{ order.order_number }}</p>
+                  <span :class="['px-2 py-0.5 rounded text-xs font-medium', getOrderStatusColor(order.status)]">
+                    {{ String(order.status).replace(/_/g, ' ').toUpperCase() }}
+                  </span>
+                </div>
+                <p class="text-xs text-gray-500">{{ new Date(order.created_at).toLocaleDateString() }}</p>
+                <div class="flex justify-between text-xs">
+                  <span class="text-gray-500">{{ order.vendor?.store_name || 'N/A' }}</span>
+                  <span class="font-bold text-orange-600">{{ formatCurrency(order.total) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
         <button type="button" class="imart-sidebar-icon" aria-label="Messages" title="Messages">
           <i class="bi bi-chat-dots"></i>
         </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Help" title="Help">
+        <Link href="/contact" class="imart-sidebar-icon" aria-label="Help" title="Help">
           <i class="bi bi-question-circle"></i>
-        </button>
+        </Link>
         <div class="imart-sidebar-divider"></div>
-        <button type="button" class="imart-sidebar-icon" aria-label="Settings" title="Settings">
-          <i class="bi bi-gear"></i>
-        </button>
+        <Link href="/jobs" class="imart-sidebar-icon" aria-label="Jobs" title="Jobs">
+          <i class="bi bi-briefcase"></i>
+        </Link>
       </div>
     </aside>
 
@@ -1763,12 +2226,20 @@ const hideMenuSubcategories = (delay = 200) => {
                   ]"
                   @click="showSuggestions = false"
                 >
-                  <img :src="getImageUrl(suggestion.image)" :alt="suggestion.name" class="w-12 h-12 object-cover rounded" />
+                  <img :src="getImageUrl(suggestion.image)" :alt="suggestion.name" class="w-12 h-12 object-cover rounded flex-shrink-0" />
                   <div class="flex-1 min-w-0">
                     <div class="font-medium text-gray-900 truncate">{{ suggestion.name }}</div>
-                    <div class="text-sm text-gray-500">{{ suggestion.vendor }}</div>
+                    <div class="text-sm text-gray-500 truncate">{{ suggestion.vendor }}</div>
                   </div>
-                  <div class="text-sm font-semibold text-[#F68B1E]">{{ formatMoney(suggestion.price) }}</div>
+                  <div class="text-sm font-semibold text-[#F68B1E] flex-shrink-0">{{ formatMoney(suggestion.price) }}</div>
+                </Link>
+                <Link
+                  :href="`/products?search=${encodeURIComponent(searchQuery)}`"
+                  class="flex items-center justify-center gap-2 py-3 px-4 text-sm font-semibold text-[#F68B1E] hover:bg-amber-50 transition-colors border-t border-gray-100"
+                  @click="showSuggestions = false"
+                >
+                  <i class="bi bi-search"></i>
+                  View all results for "{{ searchQuery }}"
                 </Link>
               </div>
             </div>
@@ -1782,6 +2253,71 @@ const hideMenuSubcategories = (delay = 200) => {
               <img :src="logoSrc" alt="Website Logo" class="imart-logo-img" onerror="this.src='/images/logo2.png'; this.onerror=null;" />
             </Link>
             <nav class="hidden lg:flex items-center gap-6 text-[15px]">
+              <div class="relative" style="height: auto; min-height: fit-content;">
+                <button
+                  type="button"
+                  class="imart-navpill imart-navpill--cat inline-flex items-center gap-2"
+                  @mouseenter="openMenu('categories')"
+                  @click.stop="showCategoriesMenu = !showCategoriesMenu; showAccountMenu = false; showLanguageMenu = false"
+                >
+                  <i class="bi bi-grid-3x3-gap text-base"></i>
+                  <span>Categories</span>
+                  <i class="bi bi-chevron-down text-xs"></i>
+                </button>
+                <div
+                  class="relative"
+                  style="position: absolute; top: 100%; left: 0; width: max-content; height: 0; overflow: visible; z-index: 100;"
+                  @mouseenter="openMenu('categories')"
+                  @mouseleave="scheduleCloseMenu('categories')"
+                >
+                  <div v-if="showCategoriesMenu" class="imart-menu imart-megamenu" style="overflow: visible !important; position: absolute; top: 0; left: 0;">
+                    <div class="imart-megamenu-inner" style="overflow: visible !important;">
+                      <div class="imart-megamenu-left imart-megamenu-left--solo">
+                        <div
+                          v-for="(c, index) in menuCategories"
+                          :key="c.key"
+                          class="imart-megamenu-cat-wrapper"
+                          @mouseenter="showMenuSubcategories(c.key)"
+                          @mouseleave="hideMenuSubcategories()"
+                        >
+                          <Link
+                            :href="`/?category=${encodeURIComponent(c.slug || c.key)}`"
+                            class="imart-megamenu-cat"
+                            :class="{ 'imart-megamenu-cat-hovered': hoveredMenuCategoryKey === c.key }"
+                          >
+                            <i class="bi text-gray-800" :class="c.icon"></i>
+                            <span class="truncate flex-1">{{ c.name }}</span>
+                            <i v-if="c.subcategories && c.subcategories.length > 0" class="bi bi-chevron-right text-xs ml-2"></i>
+                          </Link>
+                        </div>
+                        <div
+                          v-if="hoveredCategory && hoveredCategory.subcategories && hoveredCategory.subcategories.length > 0"
+                          class="imart-megamenu-subcat"
+                          @mouseenter.stop="showMenuSubcategories(hoveredMenuCategoryKey)"
+                          @mouseleave.stop="hideMenuSubcategories(300)"
+                        >
+                            <div class="imart-megamenu-subcat-header">
+                              <i class="bi mr-2 text-orange-500" :class="hoveredCategory.icon"></i>
+                              <span class="font-bold text-gray-900">{{ hoveredCategory.name }}</span>
+                              <span class="ml-2 text-xs text-gray-500 font-normal">({{ hoveredCategory.subcategories.length }})</span>
+                            </div>
+                            <div class="imart-megamenu-subcat-list">
+                              <Link
+                                v-for="sub in hoveredCategory.subcategories"
+                                :key="sub.key"
+                                :href="`/?category=${encodeURIComponent(sub.slug || sub.key)}`"
+                                class="imart-megamenu-subcat-item"
+                              >
+                                <i class="bi bi-chevron-right text-xs mr-2 text-gray-300"></i>
+                                <span class="whitespace-nowrap flex-1">{{ sub.name }}</span>
+                              </Link>
+                            </div>
+                          </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <div
                 class="relative"
                 @mouseenter="openMenu('jobs')"
@@ -1845,116 +2381,6 @@ const hideMenuSubcategories = (delay = 200) => {
                 </div>
               </div>
               <Link href="/vendor/register" class="imart-navlink">Become a seller</Link>
-              <div
-                class="relative"
-                @mouseenter="openMenu('logistics')"
-                @mouseleave="scheduleCloseMenu('logistics')"
-              >
-                <Link href="/logistics/register" class="imart-navlink">Hire Logistics Agent</Link>
-                <div v-if="showLogisticsMenu" class="imart-menu imart-menu-left imart-dd">
-                  <div class="imart-dd-header">
-                    <i class="bi bi-truck mr-2"></i>
-                    <span>Top Logistics Agents</span>
-                  </div>
-                  <div v-if="logisticsMenuItems.length === 0" class="imart-menu-empty">
-                    No agents available right now
-                  </div>
-                  <div
-                    v-for="agent in logisticsMenuItems"
-                    :key="agent.id"
-                    class="imart-dd-row imart-dd-row--static"
-                  >
-                    <div class="imart-dd-row-left">
-                      <div class="imart-dd-title">
-                        <i class="bi bi-person-badge mr-2 text-orange-500"></i>
-                        <span class="truncate">{{ agent.name }}</span>
-                        <span v-if="agent.online" class="imart-dot-online" title="Online"></span>
-                      </div>
-                      <div class="imart-dd-meta">
-                        <i class="bi bi-geo-alt mr-1"></i>
-                        <span>{{ agent.coverage }}</span>
-                        <span class="mx-2 opacity-40">•</span>
-                        <i class="bi bi-star-fill mr-1 text-yellow-400"></i>
-                        <span>{{ agent.rating.toFixed(1) }}</span>
-                      </div>
-                    </div>
-                    <div class="imart-dd-right">
-                      <div class="imart-dd-morehint">Hire</div>
-                    </div>
-                  </div>
-                  <div class="imart-dd-footer">
-                    <Link href="/logistics/register" class="imart-dd-btn">
-                      More <i class="bi bi-arrow-right ml-2"></i>
-                    </Link>
-                  </div>
-                </div>
-              </div>
-
-              <div class="relative" style="height: auto; min-height: fit-content;">
-                <button
-                  type="button"
-                  class="imart-navpill"
-                  @mouseenter="openMenu('categories')"
-                  @click.stop="showCategoriesMenu = !showCategoriesMenu; showAccountMenu = false; showLanguageMenu = false"
-                >
-                  Categories <i class="bi bi-chevron-down ml-1 text-xs"></i>
-                </button>
-                <div
-                  class="relative"
-                  style="position: absolute; top: 100%; left: 0; width: max-content; height: 0; overflow: visible; z-index: 100;"
-                  @mouseenter="openMenu('categories')"
-                  @mouseleave="scheduleCloseMenu('categories')"
-                >
-                  <div v-if="showCategoriesMenu" class="imart-menu imart-megamenu" style="overflow: visible !important; position: absolute; top: 0; left: 0;">
-                    <div class="imart-megamenu-inner" style="overflow: visible !important;">
-                      <div class="imart-megamenu-left imart-megamenu-left--solo">
-                        <div
-                          v-for="(c, index) in menuCategories"
-                          :key="c.key"
-                          class="imart-megamenu-cat-wrapper"
-                          @mouseenter="showMenuSubcategories(c.key)"
-                          @mouseleave="hideMenuSubcategories()"
-                        >
-                          <Link
-                            :href="`/?category=${encodeURIComponent(c.slug || c.key)}`"
-                            class="imart-megamenu-cat"
-                            :class="{ 'imart-megamenu-cat-hovered': hoveredMenuCategoryKey === c.key }"
-                          >
-                            <i class="bi text-gray-800" :class="c.icon"></i>
-                            <span class="truncate flex-1">{{ c.name }}</span>
-                            <i v-if="c.subcategories && c.subcategories.length > 0" class="bi bi-chevron-right text-xs ml-2"></i>
-                          </Link>
-                        </div>
-                        
-                        <!-- Subcategories Dropdown for Header Menu - Positioned relative to megamenu-left, starts from top -->
-                        <div
-                          v-if="hoveredCategory && hoveredCategory.subcategories && hoveredCategory.subcategories.length > 0"
-                          class="imart-megamenu-subcat"
-                          @mouseenter.stop="showMenuSubcategories(hoveredMenuCategoryKey)"
-                          @mouseleave.stop="hideMenuSubcategories(300)"
-                        >
-                            <div class="imart-megamenu-subcat-header">
-                              <i class="bi mr-2 text-orange-500" :class="hoveredCategory.icon"></i>
-                              <span class="font-bold text-gray-900">{{ hoveredCategory.name }}</span>
-                              <span class="ml-2 text-xs text-gray-500 font-normal">({{ hoveredCategory.subcategories.length }})</span>
-                            </div>
-                            <div class="imart-megamenu-subcat-list">
-                              <Link
-                                v-for="sub in hoveredCategory.subcategories"
-                                :key="sub.key"
-                                :href="`/?category=${encodeURIComponent(sub.slug || sub.key)}`"
-                                class="imart-megamenu-subcat-item"
-                              >
-                                <i class="bi bi-chevron-right text-xs mr-2 text-gray-300"></i>
-                                <span class="whitespace-nowrap flex-1">{{ sub.name }}</span>
-                              </Link>
-                            </div>
-                          </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
             </nav>
           </div>
 
@@ -1992,12 +2418,20 @@ const hideMenuSubcategories = (delay = 200) => {
                   ]"
                   @click="showSuggestions = false"
                 >
-                  <img :src="getImageUrl(suggestion.image)" :alt="suggestion.name" class="w-12 h-12 object-cover rounded" />
+                  <img :src="getImageUrl(suggestion.image)" :alt="suggestion.name" class="w-12 h-12 object-cover rounded flex-shrink-0" />
                   <div class="flex-1 min-w-0">
                     <div class="font-medium text-gray-900 truncate">{{ suggestion.name }}</div>
-                    <div class="text-sm text-gray-500">{{ suggestion.vendor }}</div>
+                    <div class="text-sm text-gray-500 truncate">{{ suggestion.vendor }}</div>
                   </div>
-                  <div class="text-sm font-semibold text-[#F68B1E]">{{ formatMoney(suggestion.price) }}</div>
+                  <div class="text-sm font-semibold text-[#F68B1E] flex-shrink-0">{{ formatMoney(suggestion.price) }}</div>
+                </Link>
+                <Link
+                  :href="`/products?search=${encodeURIComponent(searchQuery)}`"
+                  class="flex items-center justify-center gap-2 py-3 px-4 text-sm font-semibold text-[#F68B1E] hover:bg-amber-50 transition-colors border-t border-gray-100"
+                  @click="showSuggestions = false"
+                >
+                  <i class="bi bi-search"></i>
+                  View all results for "{{ searchQuery }}"
                 </Link>
               </div>
             </div>
@@ -2059,7 +2493,7 @@ const hideMenuSubcategories = (delay = 200) => {
                           <div class="flex items-center gap-3">
                             <div class="relative w-16 h-16 flex-shrink-0 rounded-lg overflow-hidden border border-orange-200 dark:border-gray-600 group-hover:border-orange-400 dark:group-hover:border-orange-500 transition-colors bg-gray-100 dark:bg-gray-700">
                               <img 
-                                :src="product.image || '/placeholder-product.jpg'" 
+                                :src="product.image || PLACEHOLDER_PRODUCT" 
                                 :alt="product.name"
                                 @load="onHistoryImageLoad(product.id)"
                                 @error="onHistoryImageError(product.id)"
@@ -2078,7 +2512,7 @@ const hideMenuSubcategories = (delay = 200) => {
                               </p>
                             </div>
                             <button 
-                              @click.stop="router.post('/buyer/cart', { product_id: product.id, quantity: 1 })"
+                              @click.stop="addToCartPreview(product)"
                               class="p-2 hover:bg-orange-100 dark:hover:bg-gray-600 rounded-lg transition-colors flex-shrink-0 opacity-0 group-hover:opacity-100"
                               title="Add to cart"
                             >
@@ -2119,7 +2553,7 @@ const hideMenuSubcategories = (delay = 200) => {
                     <Link href="/buyer/settings" class="imart-menu-link">
                       <i class="bi bi-person-badge mr-2 text-gray-700"></i> Your profile
                     </Link>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-ticket-perforated mr-2 text-gray-700"></i> Coupons &amp; offers
                     </Link>
 
@@ -2190,7 +2624,7 @@ const hideMenuSubcategories = (delay = 200) => {
                     <div class="px-4 py-2 bg-orange-50 dark:bg-orange-900/20 border-b border-black/5">
                       <p class="text-xs font-semibold text-orange-700 dark:text-orange-300 mb-2">Shop as Buyer</p>
                     </div>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-cart3 mr-2 text-orange-600"></i> My Cart
                     </Link>
                     <Link href="/buyer/orders" class="imart-menu-link">
@@ -2255,7 +2689,7 @@ const hideMenuSubcategories = (delay = 200) => {
                     <div class="px-4 py-2 bg-orange-50 dark:bg-orange-900/20 border-b border-black/5">
                       <p class="text-xs font-semibold text-orange-700 dark:text-orange-300 mb-2">Shop as Buyer</p>
                     </div>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-cart3 mr-2 text-orange-600"></i> My Cart
                     </Link>
                     <Link href="/buyer/orders" class="imart-menu-link">
@@ -2285,7 +2719,7 @@ const hideMenuSubcategories = (delay = 200) => {
 
             <!-- cart -->
             <div class="relative" @mouseenter="openCartSidebar" @mouseleave="closeCartSidebar">
-              <Link href="/buyer/cart" class="imart-iconstack relative" aria-label="Cart">
+              <Link :href="cartUrl" class="imart-iconstack relative" aria-label="Cart">
                 <span class="imart-iconchip relative">
                   <i class="bi bi-cart3"></i>
                   <span v-if="cartCount > 0" class="imart-badge imart-badge--cart">{{ cartCount }}</span>
@@ -2342,10 +2776,10 @@ const hideMenuSubcategories = (delay = 200) => {
                     <span class="text-lg font-bold text-transparent bg-clip-text bg-gradient-to-r from-orange-600 to-red-600">{{ formatMoney(cartSubtotalValue) }}</span>
                   </div>
                   <div class="grid grid-cols-1 gap-2">
-                    <Link href="/buyer/cart" class="imart-cart-sidebar-btn-primary">
+                    <Link :href="cartUrl" class="imart-cart-sidebar-btn-primary">
                       View Cart <i class="bi bi-arrow-right ml-2"></i>
                     </Link>
-                    <Link href="/checkout" class="imart-cart-sidebar-btn-secondary">
+                    <Link :href="checkoutUrl" class="imart-cart-sidebar-btn-secondary">
                       Checkout <i class="bi bi-credit-card ml-2"></i>
                     </Link>
                   </div>
@@ -2380,8 +2814,9 @@ const hideMenuSubcategories = (delay = 200) => {
     <section class="imart-hero py-8 bg-gradient-to-br from-orange-300 to-red-300">
       <div class="imart-container">
         <div class="imart-hero-grid">
-          <!-- Main -->
-          <div 
+          <!-- Main (left / big banner) - design dimensions from admin Main Hero Slider slot -->
+          <div
+            ref="heroMainRef"
             class="imart-hero-main"
             @mouseenter="pauseHeroSlider"
             @mouseleave="resumeHeroSlider"
@@ -2408,66 +2843,102 @@ const hideMenuSubcategories = (delay = 200) => {
               </svg>
             </button>
 
-            <!-- slides -->
+            <!-- Slides: customizer banners use exact design dimensions + scale to fit (same as admin) -->
             <div
               v-for="(s, idx) in heroSlides"
               :key="`slide-${idx}`"
               class="imart-hero-slide"
-              :class="{ 'imart-hero-slide-active': heroSlideIndex === idx }"
-              :style="getHeroSlideImage(s) ? { backgroundImage: `url(${getHeroSlideImage(s)})` } : undefined"
+              :class="{
+                'imart-hero-slide-active': heroSlideIndex === idx,
+                'imart-hero-slide-customizer': s.type === 'customizer',
+              }"
+              :style="s.type === 'customizer' ? { backgroundImage: 'none' } : (getHeroSlideImage(s) ? { backgroundImage: `url(${getHeroSlideImage(s)})` } : undefined)"
             >
-              <div class="imart-hero-slide-overlay"></div>
-              <div 
-                class="imart-hero-main-inner"
-                :class="`imart-hero-text-${s.textPosition || 'center'}`"
-              >
-                <div 
-                  class="imart-hero-main-content"
-                  :class="`imart-hero-content-${s.textPosition || 'center'}`"
-                >
-                  <div 
-                    class="imart-hero-title"
-                    :class="[
-                      { 'imart-hero-animate': heroSlideIndex === idx },
-                      `imart-hero-animate-${s.animations?.title || 'fade-in'}`
-                    ]"
+              <!-- Customizer banner: design-frame at slot dimensions, scaled so height fits container exactly; re-mount on slide change so animations run -->
+              <template v-if="s.type === 'customizer' && s.customizer_config">
+                <div class="imart-hero-customizer-scale-wrapper">
+                  <div
+                    class="imart-hero-customizer-design-frame"
+                    :style="{
+                      width: heroDesignDimensions.width + 'px',
+                      height: heroDesignDimensions.height + 'px',
+                      minWidth: heroDesignDimensions.width + 'px',
+                      minHeight: heroDesignDimensions.height + 'px',
+                      transform: `scale(${heroBannerScale})`,
+                    }"
                   >
-                    {{ s.title }}
+                    <CustomizerBannerRenderer
+                      :key="`slide-${idx}-${heroSlideIndex === idx ? heroSlideVisitKey : 0}`"
+                      :config="s.customizer_config"
+                      :background-image-url="getHeroSlideImage(s)"
+                      :is-mobile="!isDesktop"
+                      :products="s.products || []"
+                      :vendor-store-slug="s.vendor_store_slug"
+                      class="imart-hero-customizer-renderer"
+                    />
                   </div>
-                  <div 
-                    class="imart-hero-discount"
-                    :class="[
-                      { 'imart-hero-animate': heroSlideIndex === idx },
-                      `imart-hero-animate-${s.animations?.discount || 'fade-in'}`
-                    ]"
-                  >
-                    <span>{{ idx === heroSlideIndex ? activeHeroDiscountParts.prefix : 'Up to' }}</span>
-                    <span class="imart-hero-discount-em">
-                      {{ idx === heroSlideIndex ? activeHeroDiscountParts.highlight : (s.discount || '') }}
-                    </span>
-                  </div>
-                  <div 
-                    class="imart-hero-subtitle hidden md:block"
-                    :class="[
-                      { 'imart-hero-animate': heroSlideIndex === idx },
-                      `imart-hero-animate-${s.animations?.subtitle || 'fade-in'}`
-                    ]"
-                  >
-                    {{ s.subtitle }}
-                  </div>
-                  <Link
-                    :href="s.buttonLink || '/products'"
-                    class="imart-hero-btn"
-                    :class="[
-                      { 'imart-hero-animate': heroSlideIndex === idx },
-                      `imart-hero-animate-${s.animations?.button || 'fade-in'}`
-                    ]"
-                    :style="{ backgroundColor: s.buttonBg || '#F97316', color: s.buttonTextColor || '#FFFFFF' }"
-                  >
-                    {{ s.buttonText || 'Shop Now' }}
-                  </Link>
                 </div>
-              </div>
+              </template>
+
+              <!-- Standard banner (no customizer config) -->
+              <template v-else>
+                <div class="imart-hero-slide-overlay"></div>
+                <div
+                  class="imart-hero-main-inner"
+                  :class="`imart-hero-text-${s.textPosition || 'center'}`"
+                >
+                  <div
+                    class="imart-hero-main-content"
+                    :class="`imart-hero-content-${s.textPosition || 'center'}`"
+                  >
+                    <div
+                      v-if="s.title"
+                      class="imart-hero-title"
+                      :class="[
+                        { 'imart-hero-animate': heroSlideIndex === idx },
+                        `imart-hero-animate-${(s.animations && s.animations.title) ? s.animations.title : 'fade-in'}`,
+                      ]"
+                    >
+                      {{ s.title }}
+                    </div>
+                    <div
+                      v-if="s.discount"
+                      class="imart-hero-discount"
+                      :class="[
+                        { 'imart-hero-animate': heroSlideIndex === idx },
+                        `imart-hero-animate-${(s.animations && s.animations.discount) ? s.animations.discount : 'fade-in'}`,
+                      ]"
+                    >
+                      <span>{{ idx === heroSlideIndex ? activeHeroDiscountParts.prefix : '' }}</span>
+                      <span class="imart-hero-discount-em">
+                        {{ idx === heroSlideIndex ? activeHeroDiscountParts.highlight : s.discount }}
+                      </span>
+                    </div>
+                    <div
+                      v-if="s.subtitle"
+                      class="imart-hero-subtitle hidden md:block"
+                      :class="[
+                        { 'imart-hero-animate': heroSlideIndex === idx },
+                        `imart-hero-animate-${(s.animations && s.animations.subtitle) ? s.animations.subtitle : 'fade-in'}`,
+                      ]"
+                    >
+                      {{ s.subtitle }}
+                    </div>
+                    <Link
+                      v-if="s.buttonText && s.buttonLink"
+                      :href="s.buttonLink"
+                      class="imart-hero-btn"
+                      :class="[
+                        { 'imart-hero-animate': heroSlideIndex === idx },
+                        `imart-hero-animate-${(s.animations && s.animations.button) ? s.animations.button : 'fade-in'}`,
+                      ]"
+                      :style="{ backgroundColor: s.buttonBg || '#F97316', color: s.buttonTextColor || '#FFFFFF' }"
+                    >
+                      {{ s.buttonText }}
+                    </Link>
+                  </div>
+                </div>
+              </template>
             </div>
 
             <!-- dots -->
@@ -2484,20 +2955,37 @@ const hideMenuSubcategories = (delay = 200) => {
             </div>
           </div>
 
-          <!-- Side -->
+          <!-- Side: slot 0 = Hero Right Side Top, slot 1 = Hero Right Side Bottom -->
           <div class="imart-hero-side">
             <div
               v-for="(b, i) in heroSideBanners"
               :key="i"
               class="imart-hero-sidecard"
-              :style="b.image ? { backgroundImage: `url(${b.image})` } : undefined"
+              :style="b && b.type !== 'customizer' && b.image ? { backgroundImage: `url(${b.image})` } : (b && b.backgroundColor ? { backgroundColor: b.backgroundColor } : undefined)"
             >
-              <div class="imart-hero-sidecard-inner">
-                <div class="imart-side-title">{{ b.title }}</div>
-                <div class="imart-side-desc">{{ b.description }}</div>
-                <Link :href="b.buttonLink" class="imart-side-btn">
-                  {{ b.buttonText }}
-                </Link>
+              <!-- Customizer-built banner: exact design as in customizer -->
+              <template v-if="b && b.type === 'customizer' && b.customizer_config">
+                <div class="imart-hero-sidecard-customizer">
+                  <CustomizerBannerRenderer
+                    :config="b.customizer_config"
+                    :background-image-url="b.image"
+                    :is-mobile="!isDesktop"
+                  />
+                </div>
+              </template>
+              <!-- Standard banner or placeholder -->
+              <template v-else-if="b">
+                <div class="imart-hero-sidecard-inner">
+                  <div v-if="b.title" class="imart-side-title">{{ b.title }}</div>
+                  <div v-if="b.description" class="imart-side-desc">{{ b.description }}</div>
+                  <Link v-if="b.buttonText && b.buttonLink" :href="b.buttonLink" class="imart-side-btn">
+                    {{ b.buttonText }}
+                  </Link>
+                </div>
+              </template>
+              <!-- Empty slot placeholder -->
+              <div v-else class="imart-hero-sidecard-inner imart-hero-sidecard-placeholder">
+                <span class="text-white/70 text-sm">Banner slot {{ i === 0 ? 'Top' : 'Bottom' }}</span>
               </div>
             </div>
           </div>
@@ -2505,22 +2993,111 @@ const hideMenuSubcategories = (delay = 200) => {
       </div>
     </section>
 
-    <!-- Flash Sales -->
-    <section v-if="flashSaleData && flashItems.length > 0" class="py-12 my-8 bg-white dark:bg-gray-900">
-      <div class="imart-container">
-        <div class="flex items-center justify-between mb-6">
-          <div class="flex items-center gap-3">
-            <div class="imart-flash-icon">
-              <i class="bi bi-lightning-charge-fill"></i>
-            </div>
-            <div>
-              <h2 class="text-[44px] leading-none font-extrabold tracking-tight text-orange-600 dark:text-orange-500">
-                {{ flashSaleData.title || 'Flash Sales!' }}
-              </h2>
+    <!-- Sponsored Products - At top for maximum visibility -->
+    <section v-if="(props.sponsoredProducts || []).length > 0" class="py-6 bg-gradient-to-br from-purple-50 to-pink-50">
+      <div class="w-full" style="background-color: rgb(247,111,20);">
+        <div class="imart-container">
+          <div class="flex items-center justify-between py-3">
+            <h2 class="text-lg md:text-xl font-bold text-white tracking-wide flex items-center gap-2">
+              <i class="bi bi-star-fill"></i>
+              Sponsored Products
+            </h2>
+            <Link href="/products?sponsored=1" class="text-white hover:text-orange-100 font-semibold text-sm transition-colors">View all →</Link>
+          </div>
+        </div>
+      </div>
+      <div class="imart-container pt-4">
+
+          <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+            <div
+              v-for="p in props.sponsoredProducts.slice(0, 12)"
+              :key="p.id"
+              class="imart-top2-card group relative bg-gradient-to-br from-white via-purple-50/30 to-white rounded-2xl overflow-hidden border-2 border-purple-100 shadow-xl hover:shadow-2xl transition-all duration-300 transform hover:-translate-y-2"
+            >
+              <div class="imart-top2-imgwrap relative overflow-hidden w-full aspect-square">
+                <img 
+                  :src="p.image || PLACEHOLDER_PRODUCT" 
+                  :alt="p.name" 
+                  class="imart-top2-img w-full h-full group-hover:scale-110 transition-transform duration-500"
+                  @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                />
+                <!-- Sponsored Badge -->
+                <div class="absolute top-2 left-2 z-20 bg-gradient-to-r from-purple-600 to-pink-600 text-white px-2 py-1 rounded-lg text-xs font-bold flex items-center gap-1 shadow-lg">
+                  <i class="bi bi-star-fill text-[10px]"></i>
+                  <span>Sponsored</span>
+                </div>
+                <!-- Quick Actions Overlay -->
+                <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-center gap-2 pb-4 z-20">
+                  <button 
+                    type="button" 
+                    class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 hover:text-purple-600 shadow-xl transform hover:scale-110 transition-all flex items-center justify-center" 
+                    aria-label="Quick view"
+                    @click.stop="openProductModal(p)"
+                  >
+                    <i class="bi bi-eye text-base"></i>
+                  </button>
+                  <button 
+                    type="button" 
+                    class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 hover:text-purple-600 shadow-xl transform hover:scale-110 transition-all flex items-center justify-center" 
+                    aria-label="Add to cart" 
+                    @click.stop="addToCartPreview(p)"
+                  >
+                    <i class="bi bi-cart-plus text-base"></i>
+                  </button>
+                  <button 
+                    type="button" 
+                    class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 hover:text-red-500 shadow-xl transform hover:scale-110 transition-all flex items-center justify-center" 
+                    aria-label="Wishlist" 
+                    @click.stop="addToWishlistPreview(p)"
+                  >
+                    <i class="bi bi-heart text-base"></i>
+                  </button>
+                </div>
+              </div>
+              <div class="p-4">
+                <Link :href="p.sponsored_id ? `/go/sponsored/${p.sponsored_id}` : `/products/${p.slug || p.id}`" class="imart-top2-name group-hover:text-purple-600 transition-colors line-clamp-2">{{ p.name }}</Link>
+                <div class="imart-top2-meta mt-2">
+                  <div class="flex items-center gap-1">
+                    <i class="bi bi-star-fill text-yellow-400 text-xs"></i>
+                    <span class="text-xs font-bold">4.0</span>
+                  </div>
+                  <span class="text-gray-400">•</span>
+                  <span class="text-xs">{{ (p.reviews || 0).toLocaleString() }} reviews</span>
+                </div>
+                <div class="imart-top2-bottom mt-3">
+                  <div class="flex flex-col">
+                    <div class="imart-top2-price">{{ formatMoney(p.price_min || p.price || 0) }}</div>
+                    <div v-if="p.price_max && p.price_max > p.price_min" class="text-xs text-gray-400 mt-0.5">Up to {{ formatMoney(p.price_max) }}</div>
+                  </div>
+                  <button type="button" class="imart-top2-btn group-hover:scale-105 transition-transform" @click.stop="addToCartPreview(p)">Add</button>
+                </div>
+              </div>
             </div>
           </div>
-          <Link href="/products" class="imart-viewall">View All Flash Deals →</Link>
         </div>
+    </section>
+
+    <!-- Flash Sales - Moved to appear immediately after hero -->
+    <section v-if="flashItems && flashItems.length > 0" class="py-6 bg-white dark:bg-gray-900">
+      <div class="w-full" style="background-color: rgb(247,111,20);">
+        <div class="imart-container">
+          <div class="flex items-center justify-between py-3">
+            <div class="flex items-center gap-3">
+              <div class="imart-flash-icon">
+                <i class="bi bi-lightning-charge-fill text-white"></i>
+              </div>
+              <h2 class="text-lg md:text-xl font-bold text-white tracking-wide">
+                {{ (flashSaleData && flashSaleData.title) ? flashSaleData.title : 'Flash Sales!' }}
+              </h2>
+            </div>
+            <Link href="/products?flash_sale=1" class="text-white hover:text-orange-100 font-semibold text-sm transition-colors">View All Flash Deals →</Link>
+          </div>
+        </div>
+      </div>
+      <div class="imart-container pt-4">
+        <p class="text-sm text-orange-700 dark:text-orange-400 mb-4">
+          {{ flashItems.length }} {{ flashItems.length === 1 ? 'product' : 'products' }} on sale
+        </p>
 
         <div class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4">
           <div 
@@ -2540,9 +3117,10 @@ const hideMenuSubcategories = (delay = 200) => {
               <!-- Product Image -->
               <div class="relative w-full aspect-square overflow-hidden bg-gray-100 dark:bg-gray-700">
                 <img 
-                  :src="p.image" 
+                  :src="p.image || PLACEHOLDER_PRODUCT" 
                   :alt="p.name" 
                   class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
                 />
                 <!-- Quick View Overlay -->
                 <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-center gap-2 pb-4 z-20">
@@ -2599,6 +3177,7 @@ const hideMenuSubcategories = (delay = 200) => {
                 <div 
                   v-if="p.endsAtMs" 
                   :data-end="p.endsAtMs"
+                  :key="`countdown-${p.id}-${nowMs}`"
                   class="text-xs font-semibold"
                   :class="isExpired(p.endsAtMs) ? 'text-gray-500 dark:text-gray-400' : 'text-red-600 dark:text-red-400'"
                 >
@@ -2622,47 +3201,44 @@ const hideMenuSubcategories = (delay = 200) => {
             </Link>
           </div>
         </div>
-        
-        <div v-if="flashItems.length === 0" class="text-center py-12">
-          <p class="text-gray-500 dark:text-gray-400 text-lg">No flash sale products available at the moment.</p>
-        </div>
       </div>
     </section>
 
     <!-- Browse by Category -->
-    <section>
-      <div class="imart-container">
-        <div class="flex items-end justify-between gap-4 mb-3">
-          <div>
-            <h2 class="text-2xl md:text-3xl leading-tight font-extrabold tracking-tight text-gray-900">
+    <section class="py-6">
+      <div class="w-full" style="background-color: rgb(247,111,20);">
+        <div class="imart-container">
+          <div class="flex items-center justify-between py-3">
+            <h2 class="text-lg md:text-xl font-bold text-white tracking-wide">
               Shop by Category
             </h2>
-            <p class="mt-1 text-sm text-gray-600">Tap a category to filter products.</p>
-          </div>
-
-          <div class="hidden md:flex items-center gap-2">
-            <button
-              type="button"
-              class="imart-cat-arrow"
-              :class="{ 'imart-cat-arrow-disabled': !canScrollCatLeft }"
-              :disabled="!canScrollCatLeft"
-              @click="scrollCats(-1)"
-              aria-label="Scroll categories left"
-            >
-              <i class="bi bi-chevron-left"></i>
-            </button>
-            <button
-              type="button"
-              class="imart-cat-arrow"
-              :class="{ 'imart-cat-arrow-disabled': !canScrollCatRight }"
-              :disabled="!canScrollCatRight"
-              @click="scrollCats(1)"
-              aria-label="Scroll categories right"
-            >
-              <i class="bi bi-chevron-right"></i>
-            </button>
+            <div class="hidden md:flex items-center gap-2">
+              <button
+                type="button"
+                class="imart-cat-arrow imart-cat-arrow-header"
+                :class="{ 'imart-cat-arrow-disabled': !canScrollCatLeft }"
+                :disabled="!canScrollCatLeft"
+                @click="scrollCats(-1)"
+                aria-label="Scroll categories left"
+              >
+                <i class="bi bi-chevron-left"></i>
+              </button>
+              <button
+                type="button"
+                class="imart-cat-arrow imart-cat-arrow-header"
+                :class="{ 'imart-cat-arrow-disabled': !canScrollCatRight }"
+                :disabled="!canScrollCatRight"
+                @click="scrollCats(1)"
+                aria-label="Scroll categories right"
+              >
+                <i class="bi bi-chevron-right"></i>
+              </button>
+            </div>
           </div>
         </div>
+      </div>
+      <div class="imart-container pt-4">
+        <p class="text-sm text-gray-600 mb-4">Tap a category to filter products.</p>
 
         <div class="imart-catbar-wrap">
           <div class="imart-catbar-shadow imart-catbar-shadow-left" v-show="canScrollCatLeft"></div>
@@ -2695,9 +3271,8 @@ const hideMenuSubcategories = (delay = 200) => {
               </div>
               <div>
                 <div class="text-lg font-extrabold text-gray-900">
-                  {{ getSelectedCategoryName() }}
+                  {{ getSelectedCategoryName() }} <span class="text-gray-500 font-normal">|</span> <span class="text-orange-600 font-semibold">Featured picks</span>
                 </div>
-                <div class="text-sm text-gray-600">Featured picks</div>
               </div>
             </div>
             <Link 
@@ -2767,78 +3342,489 @@ const hideMenuSubcategories = (delay = 200) => {
       </div>
     </section>
 
-    <!-- Promotions -->
-    <section class="py-12 my-8">
+    <!-- Featured Products Section - Redesigned with Image Cards Slider -->
+    <section v-if="(props.featuredProducts || []).length > 0" class="py-6 bg-gradient-to-br from-gray-50 to-gray-100">
+      <div class="w-full" style="background-color: rgb(247,111,20);">
+        <div class="imart-container">
+          <div class="flex items-center justify-between py-3">
+            <h2 class="text-lg md:text-xl font-bold text-white tracking-wide">
+              Featured Products
+            </h2>
+            <Link href="/products?featured=1" class="text-white hover:text-orange-100 font-semibold text-sm transition-colors">View all →</Link>
+          </div>
+        </div>
+      </div>
+      <div class="imart-container pt-4">
+        <div class="relative">
+          <!-- Featured Products Slider -->
+          <div class="overflow-hidden">
+            <div 
+              class="flex gap-4 transition-transform duration-500 ease-in-out"
+              :style="{ transform: featuredSliderTransform }"
+            >
+              <div 
+                v-for="(p, idx) in props.featuredProducts"
+                :key="p.id"
+                class="flex-shrink-0"
+                :style="{ width: featuredItemWidth }"
+              >
+                <div
+                  class="group relative rounded-2xl overflow-hidden shadow-lg hover:shadow-2xl transition-all duration-500 transform hover:-translate-y-2 cursor-pointer h-full imart-featured-product-card"
+                  @click="router.visit(`/products/${p.slug || p.id}`)"
+                >
+                  <!-- Product Image as Card Background -->
+                  <div class="relative w-full aspect-[4/5] overflow-hidden">
+                    <img 
+                      :src="p.image || PLACEHOLDER_PRODUCT" 
+                      :alt="p.name" 
+                      class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700"
+                      @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                    />
+                    
+                    <!-- Gradient Overlay for Text Readability -->
+                    <div class="absolute inset-0 bg-gradient-to-t from-black/90 via-black/50 to-black/20"></div>
+                    
+                    <!-- Featured Badge -->
+                    <div 
+                      class="absolute top-3 left-3 z-30 px-3 py-1.5 rounded-full font-bold text-xs uppercase tracking-wide shadow-xl text-white"
+                      :class="{
+                        'bg-gradient-to-r from-red-500 to-pink-500': idx % 6 === 0,
+                        'bg-gradient-to-r from-blue-500 to-cyan-500': idx % 6 === 1,
+                        'bg-gradient-to-r from-green-500 to-emerald-500': idx % 6 === 2,
+                        'bg-gradient-to-r from-purple-500 to-indigo-500': idx % 6 === 3,
+                        'bg-gradient-to-r from-orange-500 to-yellow-500': idx % 6 === 4,
+                        'bg-gradient-to-r from-teal-500 to-blue-500': idx % 6 === 5,
+                      }"
+                    >
+                      <i class="bi bi-star-fill mr-1"></i>
+                      Featured
+                    </div>
+
+                    <!-- Arrow indicator - click to view -->
+                    <div class="absolute top-3 right-3 z-30 w-9 h-9 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center group-hover:bg-white/30 transition-colors">
+                      <i class="bi bi-arrow-right text-white text-sm"></i>
+                    </div>
+
+                    <!-- Hover action icons - right side, top to bottom, animated -->
+                    <div class="imart-featured-hover-actions absolute right-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-2 opacity-0 translate-x-6 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300 ease-out">
+                      <button 
+                        type="button" 
+                        class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 shadow-xl flex items-center justify-center transition-all hover:scale-110"
+                        aria-label="Quick view"
+                        @click.stop="openProductModal(p)"
+                      >
+                        <i class="bi bi-eye text-base"></i>
+                      </button>
+                      <button 
+                        type="button" 
+                        class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-orange-600 shadow-xl flex items-center justify-center transition-all hover:scale-110"
+                        aria-label="Add to cart"
+                        @click.stop="addToCartPreview(p)"
+                      >
+                        <i class="bi bi-cart-plus text-base"></i>
+                      </button>
+                      <button 
+                        type="button" 
+                        class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-red-500 shadow-xl flex items-center justify-center transition-all hover:scale-110"
+                        aria-label="Wishlist"
+                        @click.stop="addToWishlistPreview(p)"
+                      >
+                        <i class="bi bi-heart text-base"></i>
+                      </button>
+                    </div>
+
+                    <!-- Product details - overlaid on image bottom -->
+                    <div class="absolute bottom-0 left-0 right-0 p-4 z-20">
+                      <h3 class="text-white font-bold text-sm md:text-base mb-2 line-clamp-2 drop-shadow-lg">
+                        {{ p.name }}
+                      </h3>
+                      <div class="flex items-baseline gap-2 mb-2">
+                        <span class="text-white font-extrabold text-lg md:text-xl drop-shadow-lg">
+                          {{ formatMoney(p.price_min || p.price || 0) }}
+                        </span>
+                        <span v-if="p.price_max && p.price_max > p.price_min" class="text-white/70 text-xs line-through drop-shadow">
+                          {{ formatMoney(p.price_max) }}
+                        </span>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-1">
+                          <i class="bi bi-star-fill text-yellow-400 text-xs drop-shadow-lg"></i>
+                          <span class="text-white text-xs font-semibold drop-shadow-lg">4.0</span>
+                        </div>
+                        <span class="text-white/70 text-xs drop-shadow">•</span>
+                        <span class="text-white/70 text-xs drop-shadow">{{ (p.reviews || 0).toLocaleString() }} reviews</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          
+          <!-- Slider Navigation -->
+          <button
+            v-if="featuredSliderIndex > 0"
+            @click="featuredSliderIndex = Math.max(0, featuredSliderIndex - 1)"
+            class="absolute left-0 top-1/2 -translate-y-1/2 z-10 bg-white/90 hover:bg-white text-gray-900 p-3 rounded-full shadow-xl -ml-4 transition-all"
+            aria-label="Previous"
+          >
+            <i class="bi bi-chevron-left text-xl"></i>
+          </button>
+          <button
+            v-if="featuredSliderIndex < maxFeaturedSliderIndex"
+            @click="featuredSliderIndex = Math.min(maxFeaturedSliderIndex, featuredSliderIndex + 1)"
+            class="absolute right-0 top-1/2 -translate-y-1/2 z-10 bg-white/90 hover:bg-white text-gray-900 p-3 rounded-full shadow-xl -mr-4 transition-all"
+            aria-label="Next"
+          >
+            <i class="bi bi-chevron-right text-xl"></i>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Recommended for You (logged-in users only) -->
+    <section v-if="(props.recommendedProducts || []).length > 0" class="py-6 bg-white">
+      <div class="w-full" style="background-color: rgb(247,111,20);">
+        <div class="imart-container">
+          <div class="flex items-center justify-between py-3">
+            <h2 class="text-lg md:text-xl font-bold text-white tracking-wide flex items-center gap-2">
+              <i class="bi bi-heart-fill"></i>
+              Recommended for You
+            </h2>
+            <Link href="/products" class="text-white hover:text-orange-100 font-semibold text-sm transition-colors">View all →</Link>
+          </div>
+        </div>
+      </div>
+      <div class="imart-container pt-4">
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+          <div
+            v-for="p in props.recommendedProducts.slice(0, 12)"
+            :key="p.id"
+            class="imart-top2-card group relative bg-white rounded-2xl overflow-hidden border border-gray-200 shadow-lg hover:shadow-xl transition-all duration-300"
+          >
+            <div class="imart-top2-imgwrap relative overflow-hidden w-full aspect-square">
+              <img 
+                :src="p.image || PLACEHOLDER_PRODUCT" 
+                :alt="p.name" 
+                class="imart-top2-img w-full h-full group-hover:scale-110 transition-transform duration-500"
+                @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+              />
+              <div v-if="p.is_sponsored" class="absolute top-2 left-2 z-20 bg-indigo-600 text-white px-2 py-0.5 rounded text-xs font-medium">Sponsored</div>
+              <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-center gap-2 pb-4 z-20">
+                <button type="button" class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 shadow-xl flex items-center justify-center" @click.stop="openProductModal(p)"><i class="bi bi-eye text-base"></i></button>
+                <button type="button" class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-orange-600 shadow-xl flex items-center justify-center" @click.stop="addToCartPreview(p)"><i class="bi bi-cart-plus text-base"></i></button>
+                <button type="button" class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-red-500 shadow-xl flex items-center justify-center" @click.stop="addToWishlistPreview(p)"><i class="bi bi-heart text-base"></i></button>
+              </div>
+            </div>
+            <div class="p-4">
+              <Link :href="p.sponsored_id ? `/go/sponsored/${p.sponsored_id}` : `/products/${p.slug || p.id}`" class="imart-top2-name group-hover:text-orange-600 transition-colors line-clamp-2">{{ p.name }}</Link>
+              <div class="imart-top2-bottom mt-3">
+                <div class="imart-top2-price">{{ formatMoney(p.price_min || p.price || 0) }}</div>
+                <button type="button" class="imart-top2-btn group-hover:scale-105 transition-transform" @click.stop="addToCartPreview(p)">Add</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Homepage Custom Sections (Admin-created) -->
+    <template v-for="(section, sectionIdx) in (props.homepageSections || [])" :key="`homepage-section-${section.id || sectionIdx}`">
+      <!-- Product Sections -->
+      <section v-if="section.section_type === 'products' && (section.products || []).length > 0" class="py-6" :class="sectionIdx % 2 === 0 ? 'bg-white' : 'bg-gray-50'">
+        <div class="w-full" style="background-color: rgb(247,111,20);">
+          <div class="imart-container">
+            <div class="flex items-center justify-between py-3">
+              <h2 class="text-lg md:text-xl font-bold text-white tracking-wide flex items-center gap-2">
+                {{ section.name || 'Featured Products' }}
+                <template v-if="section.icon">
+                  <span class="text-white/70 font-normal">|</span>
+                  <i :class="section.icon" class="text-lg opacity-90"></i>
+                </template>
+              </h2>
+              <Link v-if="section.slug" :href="`/products?section=${section.slug}`" class="text-white hover:text-orange-100 font-semibold text-sm transition-colors">View all →</Link>
+            </div>
+          </div>
+        </div>
+        <div class="imart-container pt-4">
+            <!-- Trendy style (grid of cards) - same design as "Trending picks for you" -->
+            <div v-if="(section.layout || 'trending') === 'trending'" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+              <div
+                v-for="p in section.products.slice(0, 12)"
+                :key="p.id"
+                class="imart-top2-card group relative bg-gradient-to-br from-white via-orange-50/30 to-white rounded-2xl overflow-hidden border-2 border-orange-100 shadow-xl hover:shadow-2xl transition-all duration-300 transform hover:-translate-y-2"
+              >
+                <div class="imart-top2-imgwrap relative overflow-hidden w-full aspect-square">
+                  <img 
+                    :src="p.image || PLACEHOLDER_PRODUCT" 
+                    :alt="p.name" 
+                    class="imart-top2-img w-full h-full group-hover:scale-110 transition-transform duration-500"
+                    @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                  />
+                  <div v-if="p.sale_price != null && p.price != null && p.price > p.sale_price" class="absolute top-3 left-3 z-10">
+                    <div class="bg-gradient-to-r from-red-500 to-orange-500 text-white px-2.5 py-1 rounded-lg text-xs font-black shadow-xl">
+                      -{{ Math.round(((p.price - p.sale_price) / p.price) * 100) }}%
+                    </div>
+                  </div>
+                  <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-end justify-center gap-2 pb-4 z-20">
+                    <button type="button" class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 hover:text-orange-600 shadow-xl transform hover:scale-110 transition-all flex items-center justify-center" aria-label="Quick view" @click.stop="openProductModal(p)">
+                      <i class="bi bi-eye text-base"></i>
+                    </button>
+                    <button type="button" class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 hover:text-orange-600 shadow-xl transform hover:scale-110 transition-all flex items-center justify-center" aria-label="Add to cart" @click.stop="addToCartPreview(p)">
+                      <i class="bi bi-cart-plus text-base"></i>
+                    </button>
+                    <button type="button" class="w-10 h-10 rounded-xl bg-white/95 hover:bg-white text-gray-800 hover:text-red-500 shadow-xl transform hover:scale-110 transition-all flex items-center justify-center" aria-label="Wishlist" @click.stop="addToWishlistPreview(p)">
+                      <i class="bi bi-heart text-base"></i>
+                    </button>
+                  </div>
+                </div>
+                <div class="imart-top2-body">
+                  <Link :href="`/products/${p.slug || p.id}`" class="imart-top2-name group-hover:text-orange-600 transition-colors">{{ p.name }}</Link>
+                  <div class="imart-top2-meta">
+                    <div class="flex items-center gap-1">
+                      <i class="bi bi-star-fill text-yellow-400 text-xs"></i>
+                      <span class="font-bold text-xs">{{ (p.rating || 4).toFixed(1) }}</span>
+                    </div>
+                    <span class="text-gray-400">•</span>
+                    <span class="text-xs">{{ (p.reviews || 0).toLocaleString() }} reviews</span>
+                  </div>
+                  <div class="imart-top2-bottom">
+                    <div class="flex flex-col">
+                      <div class="imart-top2-price">{{ formatSectionPrice(p) }}</div>
+                      <div v-if="p.price_max && p.price_max > (p.price_min || p.price)" class="text-xs text-gray-400 line-through mt-0.5">{{ formatMoney(p.price_max) }}</div>
+                    </div>
+                    <button type="button" class="imart-top2-btn group-hover:scale-105 transition-transform" @click.stop="addToCartPreview(p)">Add</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Featured style (overlay cards) - details on image -->
+            <div v-else class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div
+                v-for="p in section.products.slice(0, 12)"
+                :key="p.id"
+                class="imart-custom-section-card group relative rounded-2xl overflow-hidden aspect-square shadow-xl hover:shadow-2xl transition-all duration-300 cursor-pointer"
+                @click="router.visit(`/products/${p.slug || p.id}`)"
+              >
+                <img 
+                  :src="p.image || PLACEHOLDER_PRODUCT" 
+                  :alt="p.name" 
+                  class="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                  @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                />
+                <div class="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent"></div>
+                <div class="absolute top-3 right-3 z-30 w-9 h-9 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center">
+                  <i class="bi bi-arrow-right text-white text-sm"></i>
+                </div>
+                <div class="absolute inset-x-0 bottom-0 p-4 z-20">
+                  <h3 class="text-white font-bold text-sm md:text-base mb-2 line-clamp-2 drop-shadow-lg">{{ p.name }}</h3>
+                  <div class="flex items-baseline gap-2 mb-2">
+                    <span class="text-orange-400 font-extrabold text-lg drop-shadow-lg">{{ formatSectionPrice(p) }}</span>
+                    <span v-if="p.price_max && p.price_max > (p.price_min || p.price)" class="text-white/60 text-xs line-through">{{ formatMoney(p.price_max) }}</span>
+                  </div>
+                  <div class="flex items-center gap-2 mb-3">
+                    <i class="bi bi-star-fill text-yellow-400 text-xs"></i>
+                    <span class="text-white/90 text-xs font-medium">{{ (p.reviews || 0).toLocaleString() }} reviews</span>
+                  </div>
+                  <button 
+                    type="button" 
+                    class="imart-custom-add-btn w-full py-3 rounded-xl font-bold text-sm uppercase tracking-wider shadow-lg transition-all duration-300 hover:scale-[1.02] hover:shadow-xl"
+                    @click.stop="addToCartPreview(p)"
+                  >
+                    <i class="bi bi-cart-plus-fill mr-2"></i>
+                    Add to Cart
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+      </section>
+
+      <!-- Advert Banner Sections (section.image or sectionBanners) -->
+      <section v-if="section.section_type === 'advert_banner' && (section.image || (section.sectionBanners || []).length > 0)">
+        <div class="imart-container">
+          <!-- One Column: sectionBanners (single) or section.image -->
+          <div v-if="section.advert_layout === 'one_column'" class="w-full">
+            <template v-if="(section.sectionBanners || []).length > 0">
+              <div v-for="banner in (section.sectionBanners || []).filter(b => b.position === 'single')" :key="banner.id" class="overflow-hidden rounded-2xl shadow-lg hover:shadow-xl transition-shadow duration-300">
+                <Link v-if="banner.button_link" :href="banner.button_link" class="block">
+                  <img 
+                    :src="isDesktop ? (banner.desktop_image || section.image) : (banner.mobile_image || banner.desktop_image || section.image)" 
+                    :alt="banner.title || section.name || 'Banner'"
+                    class="w-full h-auto object-cover"
+                    @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                  />
+                </Link>
+                <template v-else>
+                  <Link v-if="section.slug" :href="`/products?section=${section.slug}`" class="block">
+                    <img 
+                      :src="isDesktop ? (banner.desktop_image || section.image) : (banner.mobile_image || banner.desktop_image || section.image)" 
+                      :alt="banner.title || section.name || 'Banner'"
+                      class="w-full h-auto object-cover"
+                      @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                    />
+                  </Link>
+                  <img 
+                    v-else
+                    :src="isDesktop ? (banner.desktop_image || section.image) : (banner.mobile_image || banner.desktop_image || section.image)" 
+                    :alt="banner.title || section.name || 'Banner'"
+                    class="w-full h-auto object-cover"
+                    @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                  />
+                </template>
+              </div>
+              <!-- Fallback to section.image if no single-position banner -->
+              <div v-if="!(section.sectionBanners || []).some(b => b.position === 'single') && section.image" class="overflow-hidden rounded-2xl shadow-lg hover:shadow-xl transition-shadow duration-300">
+                <Link v-if="section.slug" :href="`/products?section=${section.slug}`" class="block">
+                  <img :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+                </Link>
+                <img v-else :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+              </div>
+            </template>
+            <div v-else-if="section.image" class="overflow-hidden rounded-2xl shadow-lg hover:shadow-xl transition-shadow duration-300">
+              <Link v-if="section.slug" :href="`/products?section=${section.slug}`" class="block">
+                <img :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+              </Link>
+              <img v-else :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+            </div>
+          </div>
+          
+          <!-- Two Column: sectionBanners (left/right) or section.image (same in both) -->
+          <div v-else-if="section.advert_layout === 'two_column'" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <template v-if="(section.sectionBanners || []).filter(b => b.position === 'left' || b.position === 'right').length > 0">
+              <div 
+                v-for="banner in [].concat(
+                  (section.sectionBanners || []).filter(b => b.position === 'left'),
+                  (section.sectionBanners || []).filter(b => b.position === 'right')
+                )" 
+                :key="banner.id" 
+                class="rounded-2xl overflow-hidden shadow-lg hover:shadow-xl transition-shadow duration-300"
+              >
+                <Link v-if="banner.button_link" :href="banner.button_link" class="block">
+                  <img 
+                    :src="isDesktop ? (banner.desktop_image || section.image) : (banner.mobile_image || banner.desktop_image || section.image)" 
+                    :alt="banner.title || section.name || 'Banner'"
+                    class="w-full h-auto object-cover"
+                    @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                  />
+                </Link>
+                <template v-else>
+                  <Link v-if="section.slug" :href="`/products?section=${section.slug}`" class="block">
+                    <img 
+                      :src="isDesktop ? (banner.desktop_image || section.image) : (banner.mobile_image || banner.desktop_image || section.image)" 
+                      :alt="banner.title || section.name || 'Banner'"
+                      class="w-full h-auto object-cover"
+                      @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                    />
+                  </Link>
+                  <img 
+                    v-else
+                    :src="isDesktop ? (banner.desktop_image || section.image) : (banner.mobile_image || banner.desktop_image || section.image)" 
+                    :alt="banner.title || section.name || 'Banner'"
+                    class="w-full h-auto object-cover"
+                    @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }"
+                  />
+                </template>
+              </div>
+            </template>
+            <template v-else-if="section.image">
+              <div class="rounded-2xl overflow-hidden shadow-lg hover:shadow-xl transition-shadow duration-300">
+                <Link v-if="section.slug" :href="`/products?section=${section.slug}`" class="block">
+                  <img :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+                </Link>
+                <img v-else :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+              </div>
+              <div class="rounded-2xl overflow-hidden shadow-lg hover:shadow-xl transition-shadow duration-300">
+                <Link v-if="section.slug" :href="`/products?section=${section.slug}`" class="block">
+                  <img :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+                </Link>
+                <img v-else :src="section.image" :alt="section.name || 'Banner'" class="w-full h-auto object-cover" @error="(e) => { e.target.onerror = null; e.target.src = PLACEHOLDER_PRODUCT }" />
+              </div>
+            </template>
+          </div>
+        </div>
+      </section>
+    </template>
+
+    <!-- Promotions slider (admin-created or vendor-paid-and-approved, activated) -->
+    <section v-if="(homepagePromotions || []).length > 0" class="py-12 my-8">
       <div class="imart-container">
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          <!-- Promotion 1 -->
-          <Link href="/products" class="group relative overflow-hidden rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 transform hover:-translate-y-2">
-            <div class="relative h-64 md:h-80 overflow-hidden">
-              <img 
-                src="https://images.unsplash.com/photo-1607082349566-1870fdc5b9a6?auto=format&fit=crop&w=1200&q=80" 
-                alt="Summer Sale" 
-                class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-              />
-              <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent"></div>
-              <div class="absolute bottom-0 left-0 right-0 p-6 text-white">
-                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-500/90 backdrop-blur-sm text-sm font-bold mb-3">
-                  <i class="bi bi-lightning-charge-fill"></i>
-                  <span>Limited Time</span>
+        <div class="imart-promotions-slider-wrap relative">
+          <button
+            v-if="(homepagePromotions || []).length > 1"
+            type="button"
+            class="imart-promotions-nav imart-promotions-prev"
+            aria-label="Previous"
+            @click="goPromoPrev"
+          >
+            <i class="bi bi-chevron-left"></i>
+          </button>
+          <button
+            v-if="(homepagePromotions || []).length > 1"
+            type="button"
+            class="imart-promotions-nav imart-promotions-next"
+            aria-label="Next"
+            @click="goPromoNext"
+          >
+            <i class="bi bi-chevron-right"></i>
+          </button>
+          <div class="imart-promotions-track overflow-hidden">
+            <div
+              class="imart-promotions-inner flex gap-6 transition-transform duration-500 ease-out"
+              :style="{
+                width: `${((homepagePromotions || []).length / promoVisible) * 100}%`,
+                transform: `translateX(-${promoIndex * (100 / promoTotalPages)}%)`,
+              }"
+            >
+              <Link
+                v-for="p in (homepagePromotions || [])"
+                :key="p.id"
+                :href="p.link_url || '/products'"
+                class="imart-promo-card group flex-shrink-0"
+                :style="{ minWidth: `${100 / promoVisible}%` }"
+              >
+                <div class="relative h-64 md:h-80 overflow-hidden rounded-2xl shadow-xl">
+                  <img
+                    v-if="p.image"
+                    :src="p.image"
+                    :alt="p.title"
+                    class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                  />
+                  <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent"></div>
+                  <div class="absolute bottom-0 left-0 right-0 p-6 text-white">
+                    <div
+                      v-if="p.badge_text"
+                      class="inline-flex items-center gap-2 px-3 py-1 rounded-full backdrop-blur-sm text-sm font-bold mb-3"
+                      :class="badgeColorClass(p.badge_color)"
+                    >
+                      <i class="bi bi-lightning-charge-fill"></i>
+                      <span>{{ p.badge_text }}</span>
+                    </div>
+                    <h3 class="text-2xl md:text-3xl font-extrabold mb-2">{{ p.title }}</h3>
+                    <p v-if="p.subtitle" class="text-white/90 text-sm mb-4">{{ p.subtitle }}</p>
+                    <div class="inline-flex items-center gap-2 text-white font-bold hover:gap-3 transition-all">
+                      {{ p.cta_text || 'Shop Now' }} <i class="bi bi-arrow-right"></i>
+                    </div>
+                  </div>
                 </div>
-                <h3 class="text-2xl md:text-3xl font-extrabold mb-2">Summer Collection</h3>
-                <p class="text-white/90 text-sm mb-4">Up to 50% OFF on all summer essentials</p>
-                <div class="inline-flex items-center gap-2 text-white font-bold hover:gap-3 transition-all">
-                  Shop Now <i class="bi bi-arrow-right"></i>
-                </div>
-              </div>
+              </Link>
             </div>
-          </Link>
-
-          <!-- Promotion 2 -->
-          <Link href="/products" class="group relative overflow-hidden rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 transform hover:-translate-y-2">
-            <div class="relative h-64 md:h-80 overflow-hidden">
-              <img 
-                src="https://images.unsplash.com/photo-1522335789203-aabd1fc54bc9?auto=format&fit=crop&w=1200&q=80" 
-                alt="Beauty Deals" 
-                class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-              />
-              <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent"></div>
-              <div class="absolute bottom-0 left-0 right-0 p-6 text-white">
-                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-pink-500/90 backdrop-blur-sm text-sm font-bold mb-3">
-                  <i class="bi bi-heart-fill"></i>
-                  <span>New Arrivals</span>
-                </div>
-                <h3 class="text-2xl md:text-3xl font-extrabold mb-2">Beauty Essentials</h3>
-                <p class="text-white/90 text-sm mb-4">Discover the latest beauty trends</p>
-                <div class="inline-flex items-center gap-2 text-white font-bold hover:gap-3 transition-all">
-                  Explore <i class="bi bi-arrow-right"></i>
-                </div>
-              </div>
-            </div>
-          </Link>
-
-          <!-- Promotion 3 -->
-          <Link href="/products" class="group relative overflow-hidden rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 transform hover:-translate-y-2 md:col-span-2 lg:col-span-1">
-            <div class="relative h-64 md:h-80 overflow-hidden">
-              <img 
-                src="https://images.unsplash.com/photo-1512436991641-6745cdb1723f?auto=format&fit=crop&w=1200&q=80" 
-                alt="Electronics Sale" 
-                class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-              />
-              <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent"></div>
-              <div class="absolute bottom-0 left-0 right-0 p-6 text-white">
-                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/90 backdrop-blur-sm text-sm font-bold mb-3">
-                  <i class="bi bi-tag-fill"></i>
-                  <span>Flash Sale</span>
-                </div>
-                <h3 class="text-2xl md:text-3xl font-extrabold mb-2">Tech Deals</h3>
-                <p class="text-white/90 text-sm mb-4">Save big on electronics & gadgets</p>
-                <div class="inline-flex items-center gap-2 text-white font-bold hover:gap-3 transition-all">
-                  Shop Now <i class="bi bi-arrow-right"></i>
-                </div>
-              </div>
-            </div>
-          </Link>
+          </div>
+          <div
+            v-if="(homepagePromotions || []).length > 1"
+            class="imart-promotions-dots flex justify-center gap-2 mt-4"
+          >
+            <button
+              v-for="(_, i) in Math.ceil((homepagePromotions || []).length / promoVisible)"
+              :key="i"
+              type="button"
+              class="w-2.5 h-2.5 rounded-full transition-all"
+              :class="promoDotActive(i) ? 'bg-orange-500 scale-125' : 'bg-gray-300 hover:bg-gray-400'"
+              :aria-label="`Go to slide ${i + 1}`"
+              @click="promoIndex = i"
+            />
+          </div>
         </div>
       </div>
     </section>
@@ -2916,16 +3902,18 @@ const hideMenuSubcategories = (delay = 200) => {
     </div>
 
     <!-- Top Products -->
-    <section class="pt-8 pb-12 bg-gradient-to-br from-orange-300 to-red-300">
-      <div class="imart-container">
-        <div class="imart-section-shell">
-          <div class="flex items-end justify-between gap-4 mb-4">
-            <div>
-              <div class="text-xs font-semibold tracking-wide text-orange-700 uppercase">Top products</div>
-              <h2 class="text-2xl md:text-3xl font-bold tracking-tight text-gray-900">Trending picks for you</h2>
-            </div>
-            <Link href="/products" class="imart-viewall">View all →</Link>
+    <section class="py-6 bg-gradient-to-br from-orange-300 to-red-300">
+      <div class="w-full" style="background-color: rgb(247,111,20);">
+        <div class="imart-container">
+          <div class="flex items-center justify-between py-3">
+            <h2 class="text-lg md:text-xl font-bold text-white tracking-wide">
+              Trending picks for you
+            </h2>
+            <Link href="/products" class="text-white hover:text-orange-100 font-semibold text-sm transition-colors">View all →</Link>
           </div>
+        </div>
+      </div>
+      <div class="imart-container pt-4">
 
           <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
             <div v-for="(p, idx) in topProducts" :key="idx" class="imart-top2-card group relative bg-gradient-to-br from-white via-orange-50/30 to-white rounded-2xl overflow-hidden border-2 border-orange-100 shadow-xl hover:shadow-2xl transition-all duration-300 transform hover:-translate-y-2">
@@ -2986,20 +3974,22 @@ const hideMenuSubcategories = (delay = 200) => {
             </div>
           </div>
         </div>
-      </div>
     </section>
 
     <!-- Jobs -->
-    <section class="py-10 bg-gradient-to-br from-white via-orange-50 to-red-50">
-      <div class="imart-container">
-        <div class="flex items-end justify-between gap-4 mb-5">
-          <div>
-            <div class="text-xs font-semibold tracking-wide text-orange-600 uppercase">Jobs</div>
-            <h2 class="text-2xl md:text-3xl font-bold tracking-tight text-gray-900">Work with top vendors</h2>
-            <div class="text-sm text-gray-700 mt-1">Apply fast. Get paid. Start today.</div>
+    <section class="py-6 bg-gradient-to-br from-white via-orange-50 to-red-50">
+      <div class="w-full" style="background-color: rgb(247,111,20);">
+        <div class="imart-container">
+          <div class="flex items-center justify-between py-3">
+            <h2 class="text-lg md:text-xl font-bold text-white tracking-wide">
+              Work with top vendors
+            </h2>
+            <Link href="/buyer/jobs" class="text-white hover:text-orange-100 font-semibold text-sm transition-colors">Browse jobs →</Link>
           </div>
-          <Link href="/buyer/jobs" class="imart-viewall">Browse jobs →</Link>
         </div>
+      </div>
+      <div class="imart-container pt-4">
+        <div class="text-sm text-gray-700 mb-4">Apply fast. Get paid. Start today.</div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Link
@@ -3273,7 +4263,7 @@ const hideMenuSubcategories = (delay = 200) => {
             <span class="font-bold text-gray-900">{{ formatMoney(cartSubtotalValue) }}</span>
           </div>
           <div class="grid grid-cols-1 gap-2 mt-3">
-            <Link href="/buyer/cart" class="imart-drawer-btn">
+            <Link :href="cartUrl" class="imart-drawer-btn">
               View Cart <i class="bi bi-arrow-right ml-2"></i>
             </Link>
             <Link href="/products" class="imart-drawer-btn-secondary">
@@ -3287,35 +4277,43 @@ const hideMenuSubcategories = (delay = 200) => {
     <!-- Mobile Bottom Navigation -->
     <nav class="imart-bottomnav md:hidden" aria-label="Bottom navigation">
       <Link
-        href="/homepage2"
+        href="/"
         class="imart-bottomnav-item"
-        :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/homepage2') || currentPath === '/' }"
+        :class="{ 'imart-bottomnav-item-active': currentPath === '/' || currentPath.startsWith('/homepage2') }"
       >
-        <i class="bi bi-house"></i>
+        <i class="bi bi-house-door-fill"></i>
         <span>Home</span>
       </Link>
       <Link
-        href="/buyer/jobs"
+        href="/jobs"
         class="imart-bottomnav-item"
-        :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/buyer/jobs') }"
+        :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/jobs') }"
       >
-        <i class="bi bi-briefcase"></i>
+        <i class="bi bi-briefcase-fill"></i>
         <span>Jobs</span>
+      </Link>
+      <Link
+        href="/products"
+        class="imart-bottomnav-item"
+        :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/products') }"
+      >
+        <i class="bi bi-search-heart-fill"></i>
+        <span>Search</span>
       </Link>
       <Link
         href="/buyer/profile"
         class="imart-bottomnav-item"
         :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/buyer/profile') }"
       >
-        <i class="bi bi-person"></i>
+        <i class="bi bi-person-circle"></i>
         <span>Account</span>
       </Link>
       <Link
-        href="/buyer/cart"
+        :href="cartUrl"
         class="imart-bottomnav-item imart-bottomnav-cart"
-        :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/buyer/cart') }"
+        :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/guest/cart') || currentPath.startsWith('/buyer/cart') }"
       >
-        <i class="bi bi-cart3"></i>
+        <i class="bi bi-cart-check-fill"></i>
         <span>Cart</span>
         <span v-if="cartCount > 0" class="imart-bottomnav-badge">{{ cartCount }}</span>
       </Link>
@@ -3519,6 +4517,20 @@ const hideMenuSubcategories = (delay = 200) => {
   box-shadow: 0 10px 18px rgba(0,0,0,.08);
 }
 .imart-cat-arrow:hover{ background: rgba(255,243,238,0.95); color: #f97316; }
+.imart-cat-arrow-header {
+  background: rgba(255,255,255,0.2);
+  border-color: rgba(255,255,255,0.35);
+  color: white;
+  box-shadow: 0 2px 8px rgba(0,0,0,.1);
+}
+.imart-cat-arrow-header:hover {
+  background: rgba(255,255,255,0.9);
+  color: rgb(247,111,20);
+}
+.imart-cat-arrow-header.imart-cat-arrow-disabled {
+  background: rgba(255,255,255,0.12);
+  color: rgba(255,255,255,0.6);
+}
 .imart-cat-arrow-disabled{
   opacity: 0.45;
   cursor: not-allowed;
@@ -3533,6 +4545,55 @@ const hideMenuSubcategories = (delay = 200) => {
   background: rgba(249,115,22,.10);
   border: 1px solid rgba(249,115,22,.18);
 }
+
+/* Featured overlay cards (admin custom sections, layout=featured) */
+.imart-featured-overlay-card {
+  position: relative;
+  background: #1a1a1a;
+}
+.imart-featured-add-btn {
+  padding: 8px 16px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 13px;
+  background: linear-gradient(135deg, rgb(249,115,22), rgb(234,88,12));
+  color: white;
+  box-shadow: 0 4px 14px rgba(249,115,22,.4);
+  transition: all 200ms ease;
+}
+.imart-featured-add-btn:hover {
+  transform: scale(1.05);
+  box-shadow: 0 6px 20px rgba(249,115,22,.5);
+}
+.imart-featured-actions button {
+  transition: transform 200ms ease, box-shadow 200ms ease;
+}
+.imart-featured-actions button:nth-child(1) { transition-delay: 0ms; }
+.imart-featured-actions button:nth-child(2) { transition-delay: 30ms; }
+.imart-featured-actions button:nth-child(3) { transition-delay: 60ms; }
+
+/* Featured product cards - hover icons right side, staggered */
+.imart-featured-hover-actions button {
+  transition: transform 200ms ease, opacity 200ms ease;
+}
+.imart-featured-hover-actions button:nth-child(1) { transition-delay: 0ms; }
+.imart-featured-hover-actions button:nth-child(2) { transition-delay: 50ms; }
+.imart-featured-hover-actions button:nth-child(3) { transition-delay: 100ms; }
+
+/* Custom section cards - fancy add to cart */
+.imart-custom-add-btn {
+  background: linear-gradient(135deg, rgb(249,115,22), rgb(234,88,12));
+  color: white;
+  border: none;
+  box-shadow: 0 4px 20px rgba(249,115,22,.45), inset 0 1px 0 rgba(255,255,255,.2);
+}
+.imart-custom-add-btn:hover {
+  box-shadow: 0 6px 28px rgba(249,115,22,.55), inset 0 1px 0 rgba(255,255,255,.25);
+}
+.imart-custom-section-card:hover {
+  transform: translateY(-4px);
+}
+
 .imart-browse-card{
   background: linear-gradient(to bottom, #ffffff 0%, #fef3e7 100%);
   border-radius: 20px;
@@ -3948,13 +5009,13 @@ const hideMenuSubcategories = (delay = 200) => {
 .imart-topbar{
   background: #0b0b0b;
   color: #fff;
-  font-size: 14px;
+  font-size: 13px;
 }
 .imart-topbar-inner{
   display: grid;
   grid-template-columns: 1fr auto 1fr;
-  gap: 12px;
-  padding: 10px 0;
+  gap: 10px;
+  padding: 6px 0;
   align-items: center;
 }
 .imart-topbar-left,.imart-topbar-center,.imart-topbar-right{ display:flex; align-items:center; gap:12px; }
@@ -3994,9 +5055,9 @@ const hideMenuSubcategories = (delay = 200) => {
   border-bottom: 1px solid rgba(0,0,0,.08);
 }
 .imart-header-inner{
-  gap: 20px;
+  gap: 14px;
   align-items: center;
-  padding: 14px 0;
+  padding: 8px 0;
   /* Ensure inner doesn't expand beyond header */
   position: relative;
 }
@@ -4018,8 +5079,8 @@ const hideMenuSubcategories = (delay = 200) => {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 12px;
-    padding: 12px 0;
+    gap: 8px;
+    padding: 8px 0;
   }
   .imart-header-mobile-top{
     display: flex;
@@ -4039,17 +5100,17 @@ const hideMenuSubcategories = (delay = 200) => {
 }
 .imart-header.imart-mobile-collapsed .imart-header-mobile{
   gap: 0;
-  padding: 10px 0;
+  padding: 6px 0;
 }
 .imart-header.imart-mobile-collapsed .imart-header-mobile-top{
   display: none;
 }
 .imart-logo-img--mobile{
-  height: 38px;
+  height: 34px;
 }
 .imart-mobile-toggle{
-  width: 42px;
-  height: 42px;
+  width: 38px;
+  height: 38px;
   border-radius: 12px;
   display: grid;
   place-items: center;
@@ -4058,8 +5119,8 @@ const hideMenuSubcategories = (delay = 200) => {
   font-size: 20px;
 }
 .imart-mobile-catbtn{
-  height: 42px;
-  padding: 0 12px;
+  height: 38px;
+  padding: 0 10px;
   border-radius: 12px;
   display: inline-flex;
   align-items: center;
@@ -4143,7 +5204,7 @@ const hideMenuSubcategories = (delay = 200) => {
   gap: 10px;
 }
 .imart-logo-img{
-  height: 46px;
+  height: 40px;
   width: auto;
   object-fit: contain;
   filter: drop-shadow(0 2px 4px rgba(0,0,0,.1));
@@ -4848,11 +5909,112 @@ const hideMenuSubcategories = (delay = 200) => {
   transform: scale(1);
   z-index: 2;
 }
+/* Ensure content in active slide is visible - override all animation states */
+.imart-hero-slide-active .imart-hero-title,
+.imart-hero-slide-active .imart-hero-discount,
+.imart-hero-slide-active .imart-hero-subtitle,
+.imart-hero-slide-active .imart-hero-btn,
+.imart-hero-slide-active .imart-hero-title.imart-hero-animate-slide-left,
+.imart-hero-slide-active .imart-hero-title.imart-hero-animate-slide-right,
+.imart-hero-slide-active .imart-hero-title.imart-hero-animate-slide-top,
+.imart-hero-slide-active .imart-hero-title.imart-hero-animate-slide-bottom,
+.imart-hero-slide-active .imart-hero-title.imart-hero-animate-fade-in,
+.imart-hero-slide-active .imart-hero-discount.imart-hero-animate-slide-left,
+.imart-hero-slide-active .imart-hero-discount.imart-hero-animate-slide-right,
+.imart-hero-slide-active .imart-hero-discount.imart-hero-animate-slide-top,
+.imart-hero-slide-active .imart-hero-discount.imart-hero-animate-slide-bottom,
+.imart-hero-slide-active .imart-hero-discount.imart-hero-animate-fade-in,
+.imart-hero-slide-active .imart-hero-subtitle.imart-hero-animate-slide-left,
+.imart-hero-slide-active .imart-hero-subtitle.imart-hero-animate-slide-right,
+.imart-hero-slide-active .imart-hero-subtitle.imart-hero-animate-slide-top,
+.imart-hero-slide-active .imart-hero-subtitle.imart-hero-animate-slide-bottom,
+.imart-hero-slide-active .imart-hero-subtitle.imart-hero-animate-fade-in,
+.imart-hero-slide-active .imart-hero-btn.imart-hero-animate-slide-left,
+.imart-hero-slide-active .imart-hero-btn.imart-hero-animate-slide-right,
+.imart-hero-slide-active .imart-hero-btn.imart-hero-animate-slide-top,
+.imart-hero-slide-active .imart-hero-btn.imart-hero-animate-slide-bottom,
+.imart-hero-slide-active .imart-hero-btn.imart-hero-animate-fade-in{
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: translate(0, 0) scale(1) !important;
+}
+/* Customizer banners - no transform interference, ensure proper rendering */
+.imart-hero-slide-customizer{
+  transform: none !important;
+  background-size: unset !important;
+  background-position: unset !important;
+  background-image: none !important;
+  overflow: visible !important;
+}
+
+.imart-hero-slide-customizer.imart-hero-slide-active{
+  transform: none !important;
+  opacity: 1 !important;
+  z-index: 2 !important;
+}
+
+/* Customizer banner: scale wrapper fills slide, design frame at slot dimensions, scaled to fit */
+.imart-hero-customizer-scale-wrapper {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  z-index: 10;
+}
+.imart-hero-customizer-design-frame {
+  flex-shrink: 0;
+  transform-origin: center center;
+  position: relative;
+}
+.imart-hero-customizer-renderer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 100%;
+  min-height: 100%;
+}
+
+/* Prevent parent slide styles from interfering with customizer content */
+.imart-hero-slide-customizer {
+  background-image: none !important;
+}
+
+/* Ensure customizer banner content is always visible */
+.imart-hero-slide-customizer .customizer-banner-container {
+  visibility: visible !important;
+  opacity: 1 !important;
+  display: block !important;
+}
+
+.imart-hero-slide-customizer .customizer-text-element,
+.imart-hero-slide-customizer .customizer-button-wrapper {
+  visibility: visible !important;
+  opacity: 1 !important;
+  display: block !important;
+}
+
+.imart-hero-slide-customizer .customizer-text-content {
+  visibility: visible !important;
+  opacity: 1 !important;
+  display: inline-block !important;
+}
 .imart-hero-slide-overlay{
   position: absolute;
   inset: 0;
   background: linear-gradient(135deg, rgba(0,0,0,0.4) 0%, rgba(0,0,0,0.2) 50%, rgba(0,0,0,0.3) 100%);
   z-index: 1;
+}
+.imart-hero-main-inner{
+  position: relative;
+  z-index: 2;
+}
+.imart-hero-main-content{
+  position: relative;
+  z-index: 3;
 }
 .imart-hero-nav{
   position: absolute;
@@ -5102,10 +6264,31 @@ const hideMenuSubcategories = (delay = 200) => {
 }
 
 /* Active state - when slide is active, animate to final position */
+/* Make this more specific to override animation classes */
 .imart-hero-title.imart-hero-animate,
 .imart-hero-discount.imart-hero-animate,
 .imart-hero-subtitle.imart-hero-animate,
-.imart-hero-btn.imart-hero-animate{
+.imart-hero-btn.imart-hero-animate,
+.imart-hero-title.imart-hero-animate-slide-left.imart-hero-animate,
+.imart-hero-title.imart-hero-animate-slide-right.imart-hero-animate,
+.imart-hero-title.imart-hero-animate-slide-top.imart-hero-animate,
+.imart-hero-title.imart-hero-animate-slide-bottom.imart-hero-animate,
+.imart-hero-title.imart-hero-animate-fade-in.imart-hero-animate,
+.imart-hero-discount.imart-hero-animate-slide-left.imart-hero-animate,
+.imart-hero-discount.imart-hero-animate-slide-right.imart-hero-animate,
+.imart-hero-discount.imart-hero-animate-slide-top.imart-hero-animate,
+.imart-hero-discount.imart-hero-animate-slide-bottom.imart-hero-animate,
+.imart-hero-discount.imart-hero-animate-fade-in.imart-hero-animate,
+.imart-hero-subtitle.imart-hero-animate-slide-left.imart-hero-animate,
+.imart-hero-subtitle.imart-hero-animate-slide-right.imart-hero-animate,
+.imart-hero-subtitle.imart-hero-animate-slide-top.imart-hero-animate,
+.imart-hero-subtitle.imart-hero-animate-slide-bottom.imart-hero-animate,
+.imart-hero-subtitle.imart-hero-animate-fade-in.imart-hero-animate,
+.imart-hero-btn.imart-hero-animate-slide-left.imart-hero-animate,
+.imart-hero-btn.imart-hero-animate-slide-right.imart-hero-animate,
+.imart-hero-btn.imart-hero-animate-slide-top.imart-hero-animate,
+.imart-hero-btn.imart-hero-animate-slide-bottom.imart-hero-animate,
+.imart-hero-btn.imart-hero-animate-fade-in.imart-hero-animate{
   opacity: 1 !important;
   transform: translate(0, 0) scale(1) !important;
 }
@@ -5137,6 +6320,13 @@ const hideMenuSubcategories = (delay = 200) => {
   /* very light overlay using site concept (orange -> red) */
   background: linear-gradient(135deg, rgba(249, 115, 22, 0.18), rgba(239, 68, 68, 0.10));
 }
+.imart-hero-sidecard-customizer{
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
 .imart-hero-sidecard-inner{
   position: absolute;
   inset: 0;
@@ -5144,6 +6334,11 @@ const hideMenuSubcategories = (delay = 200) => {
   color: #fff;
   text-shadow: 0 10px 22px rgba(0,0,0,.28);
   z-index: 1;
+}
+.imart-hero-sidecard-placeholder{
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .imart-side-title{
   font-size: 32px;
@@ -5420,6 +6615,7 @@ const hideMenuSubcategories = (delay = 200) => {
 /* Mobile bottom nav */
 .imart-bottomnav{
   display: none; /* never show on desktop */
+  font-family: 'Plus Jakarta Sans', 'DM Sans', 'Inter', system-ui, sans-serif;
 }
 @media (max-width: 767px){
   .imart-bottomnav{
@@ -5428,54 +6624,64 @@ const hideMenuSubcategories = (delay = 200) => {
   right: 0;
   bottom: 0;
   z-index: 95;
-  background: rgba(255,255,255,.92);
-  backdrop-filter: blur(10px);
+  background: rgba(255,255,255,.96);
+  backdrop-filter: blur(12px);
   border-top: 1px solid rgba(0,0,0,.08);
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  padding: 10px 10px 12px;
-  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  grid-template-columns: repeat(5, 1fr);
+  padding: 8px 6px 10px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  box-shadow: 0 -4px 20px rgba(0,0,0,.06);
   }
 }
 .imart-bottomnav-item{
   display: grid;
   place-items: center;
-  gap: 4px;
-  color: #374151;
-  font-weight: 800;
+  gap: 2px;
+  color: #4b5563;
+  font-weight: 600;
   font-size: 11px;
+  font-family: inherit;
+  letter-spacing: 0.01em;
   position: relative;
+  text-decoration: none;
+  transition: color 0.2s ease;
 }
 .imart-bottomnav-item i{
-  font-size: 18px;
-  color: #111827;
+  font-size: 20px;
+  color: #374151;
+  transition: color 0.2s ease, transform 0.2s ease;
 }
 .imart-bottomnav-item-active{
-  color: #f97316;
+  color: #ea580c;
 }
 .imart-bottomnav-item-active i{
-  color: #f97316;
+  color: #ea580c;
 }
 .imart-bottomnav-item:hover{
-  color: #f97316;
+  color: #ea580c;
 }
-.imart-bottomnav-item:hover i{ color: #f97316; }
+.imart-bottomnav-item:hover i{
+  color: #ea580c;
+  transform: scale(1.05);
+}
 .imart-bottomnav-badge{
   position: absolute;
-  top: -2px;
-  right: 26%;
+  top: -4px;
+  right: calc(50% - 22px);
   min-width: 18px;
   height: 18px;
   border-radius: 9999px;
   padding: 0 6px;
   background: linear-gradient(135deg, #f97316, #ef4444);
   color: #fff;
-  font-size: 11px;
-  font-weight: 900;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: inherit;
   display: grid;
   place-items: center;
-  border: 2px solid rgba(255,255,255,.92);
-  box-shadow: 0 10px 20px rgba(0,0,0,.18);
+  border: 2px solid rgba(255,255,255,.96);
+  box-shadow: 0 2px 8px rgba(249,115,22,.4);
 }
 
 /* Fixed Sidebar */
@@ -5532,6 +6738,49 @@ const hideMenuSubcategories = (delay = 200) => {
   height: 1px;
   background: linear-gradient(90deg, rgba(249,115,22,.15), rgba(239,68,68,.15));
   margin: 4px 0;
+}
+.imart-sidebar-badge{
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #f97316, #ef4444);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 8px rgba(0,0,0,.15);
+}
+.imart-sidebar-flyout{
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 0;
+  width: 320px;
+  max-width: min(320px, calc(100vw - 100px));
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(0,0,0,.18);
+  border: 1px solid rgba(0,0,0,.08);
+  z-index: 200;
+  overflow: hidden;
+}
+.imart-sidebar-flyout--wide{
+  width: 280px;
+  max-width: min(280px, calc(100vw - 100px));
+}
+.imart-sidebar-flyout-header{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(0,0,0,.08);
+  background: rgba(255,255,255,.95);
 }
 
 /* Show sidebar and adjust layout on large screens (desktop) only */

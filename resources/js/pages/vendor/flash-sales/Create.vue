@@ -10,6 +10,7 @@ import CardTitle from '@/components/ui/card-title.vue'
 import Input from '@/components/ui/input.vue'
 import Label from '@/components/ui/label.vue'
 import { Search } from 'lucide-vue-next'
+import { PLACEHOLDER_PRODUCT } from '@/lib/constants'
 
 const props = defineProps({
   products: {
@@ -78,7 +79,7 @@ const getProductTypeBadgeClass = (type) => {
 // Get product image URL
 const getProductImageUrl = (product) => {
   if (!product || !product.image) {
-    return '/placeholder-product.jpg'
+    return PLACEHOLDER_PRODUCT
   }
   
   const image = product.image
@@ -102,12 +103,13 @@ const getProductImageUrl = (product) => {
     return `/storage/${url}`
   }
   
-  return '/placeholder-product.jpg'
+  return PLACEHOLDER_PRODUCT
 }
 
-// Handle image load error
+// Handle image load error - use data URI to prevent infinite loop
 const handleImageError = (event) => {
-  event.target.src = '/placeholder-product.jpg'
+  event.target.onerror = null
+  event.target.src = PLACEHOLDER_PRODUCT
 }
 
 // Get original price

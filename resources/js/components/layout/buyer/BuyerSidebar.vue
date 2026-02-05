@@ -41,7 +41,7 @@ const navigationItems = [
         children: [
           { to: "/buyer/orders", icon: Package, label: "All Orders" },
           { to: "/buyer/orders?status=pending", icon: Clock, label: "Pending" },
-          { to: "/buyer/orders?status=in_transit", icon: Truck, label: "In Transit" },
+          { to: "/buyer/orders?status=shipped", icon: Truck, label: "Shipped" },
           { to: "/buyer/orders?status=delivered", icon: CheckCircle, label: "Delivered" },
         ],
       },

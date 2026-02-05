@@ -275,7 +275,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             
-            <div class="flex flex-wrap items-center justify-center gap-2.5 mt-6">
+            <div class="flex flex-wrap items-center justify-center gap-2.5 mt-6" style="display:flex;flex-direction: row !important;">
               <div v-if="job.location" class="flex items-center gap-2 bg-white/20 backdrop-blur-lg px-4 py-2 rounded-full border border-white/30 shadow-md hover:bg-white/25 transition-all">
                 <MapPin class="h-3.5 w-3.5" />
                 <span class="text-xs md:text-sm font-semibold">{{ job.location }}</span>

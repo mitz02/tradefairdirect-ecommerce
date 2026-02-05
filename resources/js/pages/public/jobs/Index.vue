@@ -35,6 +35,7 @@ const props = defineProps({
   searchType: { type: String, default: 'jobs' },
   searchPlaceholder: { type: String, default: 'Search jobs...' },
   searchRoute: { type: String, default: '/jobs' },
+  sponsoredProducts: { type: Array, default: () => [] },
 })
 
 // Filter states
@@ -309,6 +310,65 @@ const copyToClipboard = async (job) => {
     alert('Failed to copy link')
   }
 }
+
+// Sponsored products slider (same layout as homepage)
+const sponsoredList = computed(() => Array.isArray(props.sponsoredProducts) ? props.sponsoredProducts : [])
+const sponsoredIndex = ref(0)
+const breakpointWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1024)
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', () => { breakpointWidth.value = window.innerWidth })
+}
+const sponsoredVisible = computed(() => {
+  const w = breakpointWidth.value
+  return w >= 1024 ? 3 : w >= 768 ? 2 : 1
+})
+const sponsoredTotalPages = computed(() => {
+  const list = sponsoredList.value
+  const v = sponsoredVisible.value
+  return v > 0 ? Math.ceil(list.length / v) : 1
+})
+const goSponsoredPrev = () => {
+  sponsoredIndex.value = (sponsoredIndex.value - 1 + sponsoredTotalPages.value) % sponsoredTotalPages.value
+}
+const goSponsoredNext = () => {
+  sponsoredIndex.value = (sponsoredIndex.value + 1) % sponsoredTotalPages.value
+}
+const sponsoredDotActive = (i) => sponsoredIndex.value === i
+const getSponsoredImage = (p) => {
+  if (!p) return '/placeholder-product.jpg'
+  const img = p.image
+  if (img) return (typeof img === 'string' && (img.startsWith('http') || img.startsWith('/'))) ? img : `/storage/${img}`
+  const images = p.images || []
+  if (images.length === 0) return '/placeholder-product.jpg'
+  const first = images[0]
+  if (typeof first === 'string') return first.startsWith('http') || first.startsWith('/') ? first : `/storage/${first}`
+  if (first?.url) return first.url.startsWith('http') || first.url.startsWith('/') ? first.url : `/storage/${first.url}`
+  return '/placeholder-product.jpg'
+}
+const getSponsoredPrice = (p) => p?.price_display ?? (p?.price_min != null ? `₦${Number(p.price_min).toLocaleString()}` : '')
+const getSponsoredUrl = (p) => (p?.sponsored_id ? `/go/sponsored/${p.sponsored_id}` : `/products/${p?.slug || ''}`)
+const sponsoredImpressionsSent = new Set()
+const registerSponsoredImpression = (el, p) => {
+  if (Array.isArray(el)) el = el[0]
+  if (!el || !p?.sponsored_id || sponsoredImpressionsSent.has(p.sponsored_id)) return
+  const domEl = el?.$el != null ? el.$el : el
+  if (!domEl || typeof domEl.nodeType !== 'number' || domEl.nodeType !== 1 || typeof domEl.dataset === 'undefined') return
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return
+        const id = entry.target.dataset?.sponsoredId
+        if (id && !sponsoredImpressionsSent.has(Number(id))) {
+          sponsoredImpressionsSent.add(Number(id))
+          fetch(`/sponsored-products/${id}/impression`, { method: 'GET', credentials: 'include' }).catch(() => {})
+        }
+      })
+    },
+    { threshold: 0.2, rootMargin: '0px' }
+  )
+  domEl.dataset.sponsoredId = String(p.sponsored_id)
+  observer.observe(domEl)
+}
 </script>
 
 <template>
@@ -358,6 +418,91 @@ const copyToClipboard = async (job) => {
                 <TrendingUp class="h-5 w-5" />
                 <span class="text-base md:text-lg font-bold">{{ jobs.total || jobs.meta?.total || 0 }} Jobs Available</span>
               </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sponsored Products -->
+      <section v-if="sponsoredList.length > 0" class="pt-1 pb-2 md:pt-2 md:pb-3 my-0">
+        <div class="imart-container">
+          <div class="flex items-center justify-between mb-2 md:mb-3">
+            <h2 class="text-xl md:text-2xl font-bold text-gray-900 dark:text-white">ADS</h2>
+          </div>
+          <div class="imart-promotions-slider-wrap relative">
+            <button
+              v-if="sponsoredList.length > sponsoredVisible"
+              type="button"
+              class="imart-promotions-nav imart-promotions-prev"
+              aria-label="Previous"
+              @click="goSponsoredPrev"
+            >
+              <i class="bi bi-chevron-left"></i>
+            </button>
+            <button
+              v-if="sponsoredList.length > sponsoredVisible"
+              type="button"
+              class="imart-promotions-nav imart-promotions-next"
+              aria-label="Next"
+              @click="goSponsoredNext"
+            >
+              <i class="bi bi-chevron-right"></i>
+            </button>
+            <div class="imart-promotions-track overflow-hidden">
+              <div
+                class="imart-promotions-inner flex gap-6 transition-transform duration-500 ease-out"
+                :style="{
+                  width: `${(sponsoredList.length / sponsoredVisible) * 100}%`,
+                  transform: `translateX(-${sponsoredTotalPages > 0 ? (sponsoredIndex / sponsoredTotalPages) * 100 : 0}%)`,
+                }"
+              >
+                <div
+                  v-for="(p, idx) in sponsoredList"
+                  :key="p.id"
+                  :ref="(el) => registerSponsoredImpression(el, p)"
+                  class="imart-promo-card group flex-shrink-0"
+                  :style="sponsoredList.length > 0 ? { flex: `0 0 ${100 / sponsoredList.length}%`, minWidth: 0 } : {}"
+                >
+                  <Link
+                    :href="getSponsoredUrl(p)"
+                    class="block"
+                  >
+                    <div class="relative h-64 md:h-80 overflow-hidden rounded-2xl shadow-xl hover:shadow-2xl transition-all duration-300 transform group-hover:-translate-y-2">
+                      <img
+                        :src="getSponsoredImage(p)"
+                        :alt="p.name"
+                        class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                      />
+                      <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent"></div>
+                      <div class="absolute bottom-0 left-0 right-0 p-6 text-white">
+                        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full backdrop-blur-sm text-sm font-bold mb-3 text-white bg-indigo-500/90">
+                          <i class="bi bi-megaphone-fill"></i>
+                          <span>ADS</span>
+                        </div>
+                        <h3 class="text-2xl md:text-3xl font-extrabold mb-2 line-clamp-2">{{ p.name }}</h3>
+                        <p class="text-white/90 text-sm mb-4">{{ getSponsoredPrice(p) }}</p>
+                        <div class="inline-flex items-center gap-2 text-white font-bold hover:gap-3 transition-all">
+                          Shop Now <i class="bi bi-arrow-right"></i>
+                        </div>
+                      </div>
+                    </div>
+                  </Link>
+                </div>
+              </div>
+            </div>
+            <div
+              v-if="sponsoredList.length > sponsoredVisible"
+              class="imart-promotions-dots flex justify-center gap-2 mt-1 md:mt-2"
+            >
+              <button
+                v-for="(_, i) in sponsoredTotalPages"
+                :key="i"
+                type="button"
+                class="w-2.5 h-2.5 rounded-full transition-all"
+                :class="sponsoredDotActive(i) ? 'bg-indigo-500 scale-125' : 'bg-gray-300 hover:bg-gray-400'"
+                :aria-label="`Go to slide ${i + 1}`"
+                @click="sponsoredIndex = i"
+              />
             </div>
           </div>
         </div>
@@ -822,98 +967,107 @@ const copyToClipboard = async (job) => {
           <!-- Jobs List -->
           <div class="flex-1">
             <!-- Results Header -->
-            <div class="flex items-center justify-between mb-6">
+            <div class="flex items-center justify-between mb-8 bg-gradient-to-r from-orange-50 via-white to-red-50 rounded-2xl p-6 border-2 border-orange-100/50 shadow-lg">
               <div>
-                <h2 class="text-2xl font-bold text-gray-900">Available Jobs</h2>
-                <p class="text-gray-600 mt-1">
-                  Showing {{ jobs.data?.length || 0 }} of {{ jobs.meta?.total || 0 }} jobs
-                  <span v-if="activeFiltersCount > 0" class="text-orange-500 font-semibold">
-                    ({{ activeFiltersCount }} filter{{ activeFiltersCount > 1 ? 's' : '' }} active)
+                <h2 class="text-3xl font-extrabold text-gray-900 mb-2 flex items-center gap-3">
+                  <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-orange-500 to-red-500 flex items-center justify-center shadow-md">
+                    <Briefcase class="h-5 w-5 text-white" />
+                  </div>
+                  Available Jobs
+                </h2>
+                <p class="text-gray-600 font-medium text-base pl-13">
+                  Showing <span class="font-bold text-orange-600">{{ jobs.data?.length || 0 }}</span> of <span class="font-bold text-gray-900">{{ jobs.meta?.total || 0 }}</span> jobs
+                  <span v-if="activeFiltersCount > 0" class="inline-flex items-center gap-1 ml-2 px-3 py-1 bg-orange-100 text-orange-700 rounded-full text-sm font-bold border border-orange-200">
+                    <Filter class="h-3 w-3" />
+                    {{ activeFiltersCount }} filter{{ activeFiltersCount > 1 ? 's' : '' }} active
                   </span>
                 </p>
               </div>
               <button
                 @click="showMobileFilters = !showMobileFilters"
-                class="lg:hidden flex items-center gap-2 px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors"
+                class="lg:hidden flex items-center gap-2 px-4 py-2 border-2 border-orange-500 text-orange-600 rounded-lg hover:bg-orange-50 transition-colors font-semibold"
               >
                 <Filter class="h-5 w-5" />
                 <span>Filters</span>
-                <span v-if="activeFiltersCount > 0" class="bg-white text-orange-500 rounded-full px-2 py-0.5 text-xs font-bold">
+                <span v-if="activeFiltersCount > 0" class="bg-orange-500 text-white rounded-full px-2 py-0.5 text-xs font-bold">
                   {{ activeFiltersCount }}
                 </span>
               </button>
             </div>
 
-            <div v-if="jobs.data && jobs.data.length > 0" class="space-y-4">
+            <div v-if="jobs.data && jobs.data.length > 0" class="space-y-6">
               <div
                 v-for="job in jobs.data"
                 :key="job.id"
-                class="bg-white rounded-xl shadow-md border border-gray-100 p-6 hover:shadow-xl transition-all duration-300 group"
+                class="bg-gradient-to-br from-white via-white to-orange-50/30 rounded-2xl shadow-lg border-2 border-gray-100/50 p-8 hover:shadow-2xl hover:border-orange-200/80 transition-all duration-300 group relative overflow-hidden"
               >
-                <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+                <!-- Decorative gradient overlay -->
+                <div class="absolute top-0 right-0 w-64 h-64 bg-gradient-to-br from-orange-100/20 to-red-100/20 rounded-full blur-3xl -mr-32 -mt-32 group-hover:scale-150 transition-transform duration-700"></div>
+                <div class="absolute bottom-0 left-0 w-48 h-48 bg-gradient-to-tr from-orange-50/30 to-transparent rounded-full blur-2xl -ml-24 -mb-24"></div>
+                <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-6 relative z-10">
                   <div class="flex-1">
                     <div class="flex items-start justify-between mb-3">
                       <div class="flex-1">
                         <div class="flex items-center gap-3 mb-2">
                           <!-- Vendor Logo -->
                           <div class="flex-shrink-0">
-                            <div v-if="job.vendor_logo" class="w-12 h-12 rounded-lg overflow-hidden border-2 border-orange-100 shadow-sm">
+                            <div v-if="job.vendor_logo" class="w-14 h-14 rounded-xl overflow-hidden border-2 border-orange-200 shadow-lg">
                               <img 
                                 :src="job.vendor_logo" 
                                 :alt="job.company"
                                 class="w-full h-full object-cover"
                                 @error="$event.target.style.display='none'; $event.target.nextElementSibling.style.display='flex'"
                               />
-                              <div class="w-full h-full bg-gradient-to-br from-orange-400 to-red-500 flex items-center justify-center text-white font-bold text-lg" style="display: none;">
+                              <div class="w-full h-full bg-gradient-to-br from-orange-400 to-red-500 flex items-center justify-center text-white font-bold text-xl" style="display: none;">
                                 {{ job.company_initial }}
                               </div>
                             </div>
-                            <div v-else class="w-12 h-12 rounded-lg bg-gradient-to-br from-orange-400 to-red-500 flex items-center justify-center text-white font-bold text-lg border-2 border-orange-100 shadow-sm">
+                            <div v-else class="w-14 h-14 rounded-xl bg-gradient-to-br from-orange-400 to-red-500 flex items-center justify-center text-white font-bold text-xl border-2 border-orange-200 shadow-lg">
                               {{ job.company_initial }}
                             </div>
                           </div>
                           <div class="flex-1 min-w-0">
-                            <h3 class="text-2xl font-bold text-gray-900 group-hover:text-orange-500 transition-colors">
+                            <h3 class="text-2xl md:text-3xl font-extrabold text-gray-900 group-hover:text-orange-600 transition-colors leading-tight mb-1">
                               {{ job.title }}
                             </h3>
                           </div>
                         </div>
-                        <div class="flex flex-wrap items-center gap-4 text-sm text-gray-600 mb-3">
-                          <span class="flex items-center gap-2 bg-orange-50 px-3 py-1 rounded-full">
-                            <Building2 class="h-4 w-4 text-orange-500" />
-                            <span class="font-semibold text-gray-900">{{ job.company }}</span>
+                        <div class="flex flex-wrap items-center gap-3 text-sm text-gray-600 mb-4">
+                          <span class="flex items-center gap-2 bg-gradient-to-r from-orange-50 to-red-50 px-4 py-2 rounded-full border border-orange-200/50 shadow-sm">
+                            <Building2 class="h-4 w-4 text-orange-600" />
+                            <span class="font-bold text-gray-900">{{ job.company }}</span>
                           </span>
-                          <span v-if="job.department" class="flex items-center gap-2 bg-blue-50 px-3 py-1 rounded-full">
-                            <Briefcase class="h-4 w-4 text-blue-500" />
-                            <span>{{ job.department }}</span>
+                          <span v-if="job.department" class="flex items-center gap-2 bg-gradient-to-r from-blue-50 to-indigo-50 px-4 py-2 rounded-full border border-blue-200/50 shadow-sm">
+                            <Briefcase class="h-4 w-4 text-blue-600" />
+                            <span class="font-semibold">{{ job.department }}</span>
                           </span>
-                          <span v-if="job.location" class="flex items-center gap-2 bg-gray-50 px-3 py-1 rounded-full">
-                            <MapPin class="h-4 w-4 text-gray-500" />
-                            <span>{{ job.location }}</span>
+                          <span v-if="job.location" class="flex items-center gap-2 bg-gradient-to-r from-green-50 to-emerald-50 px-4 py-2 rounded-full border border-green-200/50 shadow-sm">
+                            <MapPin class="h-4 w-4 text-green-600" />
+                            <span class="font-semibold">{{ job.location }}</span>
                           </span>
                         </div>
                       </div>
                     </div>
                     
-                    <p class="text-gray-700 mb-4 line-clamp-3 leading-relaxed">
+                    <p class="text-gray-700 mb-5 line-clamp-3 leading-relaxed text-base">
                       {{ job.description }}
                     </p>
 
-                    <div class="flex flex-wrap items-center gap-4 text-sm">
-                      <div class="flex items-center gap-2 text-gray-600 bg-gray-50 px-3 py-1.5 rounded-lg">
-                        <Users class="h-4 w-4 text-orange-500" />
-                        <span class="font-semibold">{{ job.applicants_count || 0 }}</span>
-                        <span>applicant{{ (job.applicants_count || 0) !== 1 ? 's' : '' }}</span>
+                    <div class="flex flex-wrap items-center gap-3 text-sm">
+                      <div class="flex items-center gap-2 text-gray-700 bg-white/80 backdrop-blur-sm px-4 py-2 rounded-xl border border-gray-200 shadow-sm">
+                        <Users class="h-4 w-4 text-orange-600" />
+                        <span class="font-bold">{{ job.applicants_count || 0 }}</span>
+                        <span class="font-medium">applicant{{ (job.applicants_count || 0) !== 1 ? 's' : '' }}</span>
                       </div>
-                      <div class="flex items-center gap-2 text-gray-600 bg-gray-50 px-3 py-1.5 rounded-lg">
-                        <Calendar class="h-4 w-4 text-orange-500" />
-                        <span>Posted {{ job.created_at }}</span>
+                      <div class="flex items-center gap-2 text-gray-700 bg-white/80 backdrop-blur-sm px-4 py-2 rounded-xl border border-gray-200 shadow-sm">
+                        <Calendar class="h-4 w-4 text-blue-600" />
+                        <span class="font-medium">Posted {{ job.created_at }}</span>
                       </div>
-                      <div v-if="job.salary_type !== 'negotiable' && (job.salary_amount || job.salary_min || job.salary_max)" class="flex items-center gap-2 text-orange-600 bg-orange-50 px-3 py-1.5 rounded-lg font-semibold">
+                      <div v-if="job.salary_type !== 'negotiable' && (job.salary_amount || job.salary_min || job.salary_max)" class="flex items-center gap-2 text-green-700 bg-gradient-to-r from-green-50 to-emerald-50 px-4 py-2 rounded-xl border border-green-200 shadow-sm font-bold">
                         <DollarSign class="h-4 w-4" />
                         <span>{{ formatSalaryRange(job) }}</span>
                       </div>
-                      <div v-else class="flex items-center gap-2 text-gray-600 bg-gray-50 px-3 py-1.5 rounded-lg font-semibold">
+                      <div v-else class="flex items-center gap-2 text-gray-700 bg-white/80 backdrop-blur-sm px-4 py-2 rounded-xl border border-gray-200 shadow-sm font-semibold">
                         <DollarSign class="h-4 w-4" />
                         <span>Negotiable</span>
                       </div>
@@ -921,21 +1075,21 @@ const copyToClipboard = async (job) => {
                   </div>
 
                   <div class="flex-shrink-0 flex flex-col gap-3">
-                    <div class="flex gap-2">
+                    <div class="flex gap-3">
                       <Link
                         :href="`/jobs/${job.id}`"
-                        class="inline-flex items-center justify-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-orange-600 text-white rounded-lg hover:from-orange-600 hover:to-orange-700 transition-all font-semibold shadow-md hover:shadow-lg whitespace-nowrap flex-1"
+                        class="inline-flex items-center justify-center gap-2 px-8 py-4 bg-gradient-to-r from-orange-500 via-orange-600 to-red-500 text-white rounded-xl hover:from-orange-600 hover:via-orange-700 hover:to-red-600 transition-all font-bold shadow-xl hover:shadow-2xl hover:scale-105 whitespace-nowrap flex-1 group"
                       >
-                        View Details
-                        <ArrowRight class="h-4 w-4" />
+                        <span>View Details</span>
+                        <ArrowRight class="h-5 w-5 group-hover:translate-x-1 transition-transform" />
                       </Link>
                       <div class="relative share-menu-container">
                         <button
                           @click.stop="toggleShareMenu(job.id)"
-                          class="p-3 rounded-lg bg-gray-100 hover:bg-gray-200 transition-colors border border-gray-200"
+                          class="p-4 rounded-xl bg-white border-2 border-gray-200 hover:border-orange-300 hover:bg-orange-50 transition-all shadow-md hover:shadow-lg"
                           title="Share"
                         >
-                          <Share2 class="h-4 w-4 text-gray-700" />
+                          <Share2 class="h-5 w-5 text-gray-700 hover:text-orange-600 transition-colors" />
                         </button>
                         
                         <!-- Share Menu Dropdown -->
@@ -1013,17 +1167,17 @@ const copyToClipboard = async (job) => {
               </div>
 
               <!-- Pagination -->
-              <div v-if="jobs.links && jobs.links.length > 3" class="flex justify-center mt-8">
-                <div class="flex gap-2">
+              <div v-if="jobs.links && jobs.links.length > 3" class="flex justify-center mt-10">
+                <div class="flex gap-3 bg-white rounded-2xl shadow-xl border-2 border-gray-100 p-2">
                   <Link
                     v-for="(link, index) in jobs.links"
                     :key="index"
                     :href="link.url || '#'"
                     :class="[
-                      'px-4 py-2 rounded-lg border transition-colors font-medium',
+                      'px-5 py-2.5 rounded-xl border-2 transition-all font-bold text-sm',
                       link.active 
-                        ? 'bg-orange-500 text-white border-orange-500 shadow-md' 
-                        : 'bg-white text-gray-700 border-gray-300 hover:bg-orange-50 hover:border-orange-300',
+                        ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white border-orange-500 shadow-lg scale-110' 
+                        : 'bg-white text-gray-700 border-gray-200 hover:bg-orange-50 hover:border-orange-300 hover:scale-105',
                       !link.url ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
                     ]"
                     v-html="link.label"
@@ -1033,19 +1187,21 @@ const copyToClipboard = async (job) => {
             </div>
 
             <!-- Empty State -->
-            <div v-else class="bg-white rounded-xl shadow-lg border border-gray-200 p-12 text-center">
-              <div class="max-w-md mx-auto">
-                <div class="bg-orange-100 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <Briefcase class="h-10 w-10 text-orange-500" />
+            <div v-else class="bg-gradient-to-br from-white via-orange-50/30 to-white rounded-2xl shadow-2xl border-2 border-gray-100 p-16 text-center relative overflow-hidden">
+              <div class="absolute top-0 right-0 w-64 h-64 bg-gradient-to-br from-orange-100/30 to-red-100/30 rounded-full blur-3xl -mr-32 -mt-32"></div>
+              <div class="absolute bottom-0 left-0 w-48 h-48 bg-gradient-to-tr from-orange-50/40 to-transparent rounded-full blur-2xl -ml-24 -mb-24"></div>
+              <div class="max-w-md mx-auto relative z-10">
+                <div class="bg-gradient-to-br from-orange-100 to-red-100 w-24 h-24 rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-xl">
+                  <Briefcase class="h-12 w-12 text-orange-600" />
                 </div>
-                <h3 class="text-2xl font-bold text-gray-900 mb-2">No jobs found</h3>
-                <p class="text-gray-600 mb-6">
+                <h3 class="text-3xl font-extrabold text-gray-900 mb-3">No jobs found</h3>
+                <p class="text-gray-600 mb-8 text-lg">
                   {{ hasActiveFilters ? 'Try adjusting your filters to see more results.' : 'Check back soon for new opportunities.' }}
                 </p>
                 <button
                   v-if="hasActiveFilters"
                   @click="clearFilters"
-                  class="px-6 py-3 bg-gradient-to-r from-orange-500 to-orange-600 text-white rounded-lg hover:from-orange-600 hover:to-orange-700 transition-all font-semibold shadow-md"
+                  class="px-8 py-4 bg-gradient-to-r from-orange-500 via-orange-600 to-red-500 text-white rounded-xl hover:from-orange-600 hover:via-orange-700 hover:to-red-600 transition-all font-bold shadow-xl hover:shadow-2xl hover:scale-105"
                 >
                   Clear Filters
                 </button>
@@ -1117,5 +1273,31 @@ const copyToClipboard = async (job) => {
   .mobile-filter-backdrop {
     display: none !important;
   }
+}
+
+/* Sponsored products slider (same as homepage) */
+.imart-promotions-slider-wrap { position: relative; }
+.imart-promotions-track { width: 100%; }
+.imart-promotions-inner { gap: 1.5rem; }
+.imart-promo-card { display: block; }
+.imart-promotions-nav {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  width: 44px; height: 44px; border-radius: 50%;
+  background: rgba(255,255,255,.95); box-shadow: 0 4px 16px rgba(0,0,0,.15);
+  border: 1px solid rgba(99,102,241,.2); color: #374151;
+  display: flex; align-items: center; justify-content: center; z-index: 5;
+  cursor: pointer; transition: all 0.2s ease;
+}
+.imart-promotions-nav:hover { background: #fff; color: #4f46e5; box-shadow: 0 6px 20px rgba(99,102,241,.25); }
+.imart-promotions-prev { left: -12px; }
+.imart-promotions-next { right: -12px; }
+@media (max-width: 768px) {
+  .imart-promotions-prev { left: 8px; }
+  .imart-promotions-next { right: 8px; }
+  .imart-promotions-nav { width: 36px; height: 36px; }
+}
+.imart-promotions-dots { margin-top: 0.5rem; }
+@media (min-width: 768px) {
+  .imart-promotions-dots { margin-top: 0.5rem; }
 }
 </style>

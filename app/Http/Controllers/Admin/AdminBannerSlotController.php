@@ -22,7 +22,10 @@ class AdminBannerSlotController extends Controller
 
             $slots = BannerSlot::with(['pricings' => function ($query) {
                 $query->orderBy('display_order')->orderBy('duration_days');
-            }])->orderBy('display_order')->get();
+            }])
+            ->where('code', '!=', 'PRODUCTS_HERO_BANNER') // Exclude Products Page Hero Banner
+            ->orderBy('display_order')
+            ->get();
 
             return Inertia::render('admin/banner-slots/Index', [
                 'slots' => $slots,
@@ -55,10 +58,10 @@ class AdminBannerSlotController extends Controller
                     'desktop_width_max' => 1200,
                     'desktop_height_min' => 350,
                     'desktop_height_max' => 550,
-                    'mobile_width_min' => 360,
-                    'mobile_width_max' => 540,
-                    'mobile_height_min' => 240,
-                    'mobile_height_max' => 360,
+                    'mobile_width_min' => 380,
+                    'mobile_width_max' => 380,
+                    'mobile_height_min' => 550,
+                    'mobile_height_max' => 550,
                     'display_order' => 1,
                 ],
                 [

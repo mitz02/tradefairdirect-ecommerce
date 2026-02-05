@@ -9,7 +9,7 @@
   >
     <div
       v-if="isLoading"
-      class="fixed inset-0 z-[9999] flex items-center justify-center bg-white dark:bg-gray-900 backdrop-blur-md"
+      class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50"
     >
       <!-- Animated Background Gradient -->
       <div class="absolute inset-0 overflow-hidden">

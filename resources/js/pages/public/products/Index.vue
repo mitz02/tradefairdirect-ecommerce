@@ -4,13 +4,23 @@ import { Link, router, usePage, Head } from '@inertiajs/vue3'
 import { toast } from 'vue-sonner'
 import { Toaster } from 'vue-sonner'
 import ProductCard from '@/components/products/ProductCard.vue'
+import Dialog from '@/components/ui/dialog.vue'
+import DialogContent from '@/components/ui/dialog-content.vue'
+import DialogHeader from '@/components/ui/dialog-header.vue'
+import DialogTitle from '@/components/ui/dialog-title.vue'
 import { 
   Grid3x3, List, SlidersHorizontal, X, ChevronDown, ChevronUp, 
   Star, Filter, Search, Sparkles, CheckCircle2, TrendingDown,
   Package, Store, Tag, DollarSign, Star as StarIcon
 } from 'lucide-vue-next'
+import BannerDesignPreview from '@/components/vendor/BannerDesignPreview.vue'
+import { collectFontValuesFromConfig, getGoogleFontsUrlForFontValues } from '@/lib/bannerFonts'
 
 const page = usePage()
+const currentPath = computed(() => String(page?.url || '/'))
+const isAuthenticated = computed(() => !!page.props.auth?.user || !!page.props.auth?.buyer || !!page.props.admin?.user)
+const cartUrl = computed(() => (isAuthenticated.value ? '/buyer/cart' : '/guest/cart'))
+const checkoutUrl = computed(() => (isAuthenticated.value ? '/buyer/cart' : '/guest/checkout'))
 const logoSrc = computed(() => {
   const base = (import.meta?.env?.BASE_URL || '/')
   const normalized = base.endsWith('/') ? base : `${base}/`
@@ -57,6 +67,10 @@ const props = defineProps({
   compareIds: {
     type: Array,
     default: () => []
+  },
+  productsPageBanners: {
+    type: Array,
+    default: () => []
   }
 })
 
@@ -66,44 +80,84 @@ const viewMode = ref(localStorage.getItem('productsViewMode') || 'grid')
 // Sidebar visibility (hidden by default)
 const showSidebar = ref(false)
 
-// Banner slider state
-const bannerSlides = ref([
-  {
-    id: 1,
-    title: 'BEAT THE',
-    subtitle: 'Heat',
-    description: 'Cool Summer Essentials',
-    discount: '70%',
-    link: '/products?has_discount=1',
-    gradient: 'from-teal-500 via-cyan-400 to-teal-300'
-  },
-  {
-    id: 2,
-    title: 'SUMMER',
-    subtitle: 'Sale',
-    description: 'Trending Styles & More',
-    discount: '50%',
-    link: '/products?category=summer',
-    gradient: 'from-purple-500 via-pink-400 to-rose-400'
-  },
-  {
-    id: 3,
-    title: 'FLASH',
-    subtitle: 'Deals',
-    description: 'Limited Time Offers',
-    discount: '60%',
-    link: '/products?has_discount=1',
-    gradient: 'from-green-500 via-emerald-400 to-lime-400'
+// Products page hero: only approved banners (admin or vendor, approved by admin) from backend – no fallback gradients
+const bannerSlides = computed(() => {
+  if (!props.productsPageBanners || props.productsPageBanners.length === 0) return []
+  return props.productsPageBanners.map((banner, index) => ({
+    ...banner,
+    id: banner.id || index + 1,
+    hasCustomizer: !!(banner.banner_config && Array.isArray(banner.banner_config?.textElements)),
+  }))
+})
+
+// For products banner slider: mobile view when < 768px (use isDesktop: desktop = 1024+, so below that we use mobile banner on small screens)
+const isMobileView = computed(() => !isDesktop.value)
+
+// Products hero section: measure so we can scale banner to cover full width/height (desktop full viewport width)
+const productsHeroRef = ref(null)
+const productsHeroSize = ref({ width: 0, height: 0 })
+
+// Scale customizer banner to COVER the full section (like object-fit: cover) so desktop gets full viewport width
+function getProductsBannerScale(slide) {
+  if (!slide) return 1
+  const size = productsHeroSize.value
+  const slotW = isMobileView.value ? (slide.slot_mobile_width || 540) : (slide.slot_desktop_width || 1200)
+  const slotH = isMobileView.value ? (slide.slot_mobile_height || 240) : (slide.slot_desktop_height || 288)
+  if (size.width <= 0 || size.height <= 0 || !slotW || !slotH) {
+    const fallbackH = isMobileView.value ? 208 : 288
+    return Math.min(1, fallbackH / slotH)
   }
-])
+  const scaleByWidth = size.width / slotW
+  const scaleByHeight = size.height / slotH
+  return Math.max(scaleByWidth, scaleByHeight)
+}
+
 const currentBannerSlide = ref(0)
 let bannerInterval = null
+let productsHeroResizeObserver = null
 
 onMounted(() => {
-  bannerInterval = setInterval(() => {
-    currentBannerSlide.value = (currentBannerSlide.value + 1) % bannerSlides.value.length
-  }, 5000)
-  
+  if (bannerSlides.value.length > 1) {
+    bannerInterval = setInterval(() => {
+      currentBannerSlide.value = (currentBannerSlide.value + 1) % bannerSlides.value.length
+    }, 5000)
+  }
+  nextTick(() => {
+    if (productsHeroRef.value && typeof ResizeObserver !== 'undefined') {
+      productsHeroResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.target === productsHeroRef.value) {
+            const { width, height } = entry.contentRect
+            productsHeroSize.value = { width, height }
+            break
+          }
+        }
+      })
+      productsHeroResizeObserver.observe(productsHeroRef.value)
+      productsHeroSize.value = {
+        width: productsHeroRef.value.offsetWidth || 0,
+        height: productsHeroRef.value.offsetHeight || 0,
+      }
+    }
+  })
+  // Load Google Fonts for customizer-built products page banners
+  const banners = props.productsPageBanners || []
+  const fontValues = new Set()
+  banners.forEach((b) => {
+    const config = b.banner_config || b.settings?.banner_config
+    if (config) collectFontValuesFromConfig(config).forEach((v) => fontValues.add(v))
+  })
+  const url = getGoogleFontsUrlForFontValues([...fontValues])
+  if (url) {
+    let link = document.getElementById('products-page-banner-fonts')
+    if (!link) {
+      link = document.createElement('link')
+      link.id = 'products-page-banner-fonts'
+      link.rel = 'stylesheet'
+      document.head.appendChild(link)
+    }
+    link.href = url
+  }
   // Flash sale countdown timer
   nowInterval = setInterval(() => {
     nowMs.value = Date.now()
@@ -112,6 +166,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (bannerInterval) clearInterval(bannerInterval)
+  if (productsHeroResizeObserver && productsHeroRef.value) {
+    productsHeroResizeObserver.disconnect()
+    productsHeroResizeObserver = null
+  }
   if (nowInterval) {
     clearInterval(nowInterval)
     nowInterval = null
@@ -324,28 +382,33 @@ const formatPrice = (price) => {
   }).format(price)
 }
 
-// Autocomplete search
+// Autocomplete search - debounced, 2+ chars like standard ecommerce
+let searchDebounceTimer = null
 const fetchSearchSuggestions = async (query) => {
-  if (query.length < 3) {
+  const trimmed = (query || '').trim()
+  if (trimmed.length < 2) {
     searchSuggestions.value = []
     showSuggestions.value = false
     isSearching.value = false
     return
   }
   
-  isSearching.value = true
-  try {
-    const response = await fetch(`/products/autocomplete?q=${encodeURIComponent(query)}`)
-    const data = await response.json()
-    searchSuggestions.value = data
-    showSuggestions.value = data.length > 0
-  } catch (error) {
-    console.error('Error fetching search suggestions:', error)
-    searchSuggestions.value = []
-    showSuggestions.value = false
-  } finally {
-    isSearching.value = false
-  }
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = setTimeout(async () => {
+    isSearching.value = true
+    try {
+      const response = await fetch(`/products/autocomplete?q=${encodeURIComponent(trimmed)}`)
+      const data = await response.json()
+      searchSuggestions.value = Array.isArray(data) ? data : []
+      showSuggestions.value = searchSuggestions.value.length > 0
+    } catch (error) {
+      console.error('Error fetching search suggestions:', error)
+      searchSuggestions.value = []
+      showSuggestions.value = false
+    } finally {
+      isSearching.value = false
+    }
+  }, 250)
 }
 
 const handleSearchInput = (event) => {
@@ -356,9 +419,25 @@ const handleSearchInput = (event) => {
 }
 
 const selectSuggestion = (suggestion) => {
-  searchQuery.value = suggestion.name
   showSuggestions.value = false
-  applyFilters()
+  if (suggestion?.slug) {
+    router.visit(`/products/${suggestion.slug}`)
+  } else {
+    searchQuery.value = suggestion?.name ?? ''
+    applyFilters()
+  }
+}
+
+const handleSearchFocus = () => {
+  showSuggestions.value = searchSuggestions.value.length > 0
+}
+
+const handleSearchBlur = () => {
+  setTimeout(() => { showSuggestions.value = false }, 200)
+}
+
+const closeSuggestions = () => {
+  showSuggestions.value = false
 }
 
 const handleSearchKeydown = (event) => {
@@ -372,9 +451,13 @@ const handleSearchKeydown = (event) => {
     if (selectedSuggestionIndex.value > 0) {
       selectedSuggestionIndex.value--
     }
-  } else if (event.key === 'Enter' && selectedSuggestionIndex.value >= 0) {
+  } else if (event.key === 'Enter') {
     event.preventDefault()
-    selectSuggestion(searchSuggestions.value[selectedSuggestionIndex.value])
+    if (selectedSuggestionIndex.value >= 0 && searchSuggestions.value[selectedSuggestionIndex.value]) {
+      selectSuggestion(searchSuggestions.value[selectedSuggestionIndex.value])
+    } else if (searchQuery.value.trim()) {
+      applyFilters()
+    }
   } else if (event.key === 'Escape') {
     showSuggestions.value = false
   }
@@ -408,6 +491,7 @@ const hasActiveFlashSale = (product) => {
 }
 
 // Calculate discount percentage for all product types
+const productUrl = (product) => (product?.sponsored_id ? `/go/sponsored/${product.sponsored_id}` : `/products/${product?.slug || ''}`)
 const getDiscountPercentage = (product) => {
   // PRIORITY 1: Flash sale discount (ALWAYS use if active flash sale exists)
   if (hasActiveFlashSale(product) && product.flash_sale?.discount_percentage) {
@@ -518,6 +602,15 @@ const getStockQuantity = (product) => {
   
   // For simple and virtual products, use the product's stock_quantity
   return Number(product.stock_quantity) || 0
+}
+
+const getSuggestionImageUrl = (image) => {
+  if (!image) return '/placeholder-product.jpg'
+  if (typeof image === 'string') {
+    if (image.startsWith('http') || image.startsWith('/storage/') || image.startsWith('/')) return image
+    return `/storage/${image}`
+  }
+  return '/placeholder-product.jpg'
 }
 
 const formatMoney = (amount) => {
@@ -670,6 +763,88 @@ const isHistoryImageLoaded = (productId) => {
   return historyImagesLoaded.value[productId] !== false
 }
 
+// Sidebar: notifications, categories, history, orders modal
+const showSidebarNotifications = ref(false)
+const notifications = ref([])
+const unreadNotificationCount = ref(0)
+const loadingNotifications = ref(false)
+const fetchNotifications = async () => {
+  if (!isAuthenticated.value || loadingNotifications.value) return
+  loadingNotifications.value = true
+  try {
+    const res = await fetch('/buyer/notifications?limit=10', {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      const data = await res.json()
+      notifications.value = data.notifications || []
+      unreadNotificationCount.value = data.unreadCount ?? 0
+    }
+  } catch (e) { console.error('Fetch notifications:', e) }
+  finally { loadingNotifications.value = false }
+}
+const onSidebarNotificationsEnter = () => {
+  showSidebarNotifications.value = true
+  if (isAuthenticated.value) fetchNotifications()
+}
+const showSidebarCategories = ref(false)
+let sidebarCategoriesTimer = null
+const showSidebarCategoriesMenu = () => {
+  if (sidebarCategoriesTimer) clearTimeout(sidebarCategoriesTimer)
+  showSidebarCategories.value = true
+}
+const hideSidebarCategoriesMenu = () => {
+  sidebarCategoriesTimer = setTimeout(() => { showSidebarCategories.value = false }, 180)
+}
+const showSidebarHistory = ref(false)
+let sidebarHistoryTimer = null
+const showSidebarHistoryMenu = () => {
+  if (sidebarHistoryTimer) clearTimeout(sidebarHistoryTimer)
+  if (isAuthenticated.value && browsingHistory.value.length === 0) fetchBrowsingHistory()
+  showSidebarHistory.value = true
+}
+const hideSidebarHistoryMenu = () => {
+  sidebarHistoryTimer = setTimeout(() => { showSidebarHistory.value = false }, 180)
+}
+const showOrdersModal = ref(false)
+const orders = ref([])
+const loadingOrders = ref(false)
+const fetchOrders = async () => {
+  if (!isAuthenticated.value || loadingOrders.value) return
+  loadingOrders.value = true
+  try {
+    const res = await fetch('/buyer/orders?limit=20', {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      const data = await res.json()
+      orders.value = data.orders || []
+    }
+  } catch (e) { console.error('Fetch orders:', e) }
+  finally { loadingOrders.value = false }
+}
+const openOrdersModal = () => {
+  showOrdersModal.value = true
+  if (isAuthenticated.value && orders.value.length === 0) fetchOrders()
+}
+const setOrdersModalOpen = (v) => { showOrdersModal.value = !!v }
+const formatTime = (dateString) => {
+  if (!dateString) return ''
+  const d = new Date(dateString), now = new Date(), diff = now - d
+  const m = Math.floor(diff / 60000), h = Math.floor(diff / 3600000), day = Math.floor(diff / 86400000)
+  if (m < 1) return 'Just now'
+  if (m < 60) return `${m}m ago`
+  if (h < 24) return `${h}h ago`
+  if (day < 7) return `${day}d ago`
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+const getOrderStatusColor = (status) => {
+  const map = { pending: 'bg-yellow-100 text-yellow-800', processing: 'bg-blue-100 text-blue-800', picked: 'bg-purple-100 text-purple-800', shipped: 'bg-indigo-100 text-indigo-800', delivered: 'bg-green-100 text-green-800', completed: 'bg-gray-100 text-gray-800', cancelled: 'bg-red-100 text-red-800' }
+  return map[status] || map.pending
+}
+
 const formatCurrency = (amount) => {
   const n = Number(amount)
   if (Number.isNaN(n)) return '₦0'
@@ -727,12 +902,20 @@ const onDocClick = (e) => {
   closeAllMenus()
 }
 
+let notificationsPollInterval = null
 onMounted(() => {
   document.addEventListener('click', onDocClick)
+  if (isAuthenticated.value) {
+    fetchNotifications()
+    notificationsPollInterval = setInterval(fetchNotifications, 60000)
+  }
 })
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
   Object.values(hoverCloseTimers).forEach((t) => t && clearTimeout(t))
+  if (sidebarCategoriesTimer) clearTimeout(sidebarCategoriesTimer)
+  if (sidebarHistoryTimer) clearTimeout(sidebarHistoryTimer)
+  if (notificationsPollInterval) clearInterval(notificationsPollInterval)
 })
 
 const userName = computed(() => page?.props?.auth?.user?.name || null)
@@ -761,10 +944,6 @@ const logoutRoute = computed(() => {
     case 'buyer': return '/buyer/logout'
     default: return '/buyer/logout'
   }
-})
-
-const isAuthenticated = computed(() => {
-  return !!page.props.auth?.user || !!page.props.admin?.user
 })
 
 function slugify(s) {
@@ -882,40 +1061,134 @@ watch(compareIdsList, () => {
 </script>
 
 <template>
-  <div class="min-h-screen" style="background: linear-gradient(180deg, #fefefe 0%, #fafafa 50%, #f5f5f5 100%);">
+  <div class="min-h-screen products-page-root" style="background: linear-gradient(180deg, #fefefe 0%, #fafafa 50%, #f5f5f5 100%);">
     <Head title="All Products - Shop" />
     <Toaster position="top-right" richColors />
 
     <!-- Fixed Sidebar -->
     <aside class="imart-sidebar hidden lg:flex">
       <div class="imart-sidebar-inner">
-        <Link href="/homepage2" class="imart-sidebar-icon" aria-label="Home" title="Home">
+        <Link href="/" class="imart-sidebar-icon" aria-label="Home" title="Home">
           <i class="bi bi-house-door"></i>
         </Link>
-        <button type="button" class="imart-sidebar-icon" aria-label="Search" title="Search" @click="document.querySelector('.imart-search-input')?.focus()">
+        <Link href="/products" class="imart-sidebar-icon" aria-label="Search" title="Search">
           <i class="bi bi-search"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Notifications" title="Notifications">
-          <i class="bi bi-bell"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Gifts" title="Gifts">
-          <i class="bi bi-gift"></i>
-        </button>
-        <Link href="/homepage2#flash-sales" class="imart-sidebar-icon" aria-label="Flash Deals" title="Flash Deals">
-          <i class="bi bi-lightning-charge"></i>
         </Link>
+        <div class="relative">
+          <button type="button" class="imart-sidebar-icon relative" aria-label="Notifications" title="Notifications" @mouseenter="onSidebarNotificationsEnter" @mouseleave="showSidebarNotifications = false">
+            <i class="bi bi-bell"></i>
+            <span v-if="isAuthenticated && unreadNotificationCount > 0" class="imart-sidebar-badge">{{ unreadNotificationCount > 9 ? '9+' : unreadNotificationCount }}</span>
+          </button>
+          <div v-if="showSidebarNotifications && isAuthenticated" class="imart-sidebar-flyout" @mouseenter="showSidebarNotifications = true" @mouseleave="showSidebarNotifications = false">
+            <div class="imart-sidebar-flyout-header">
+              <span class="font-bold text-gray-900">Notifications</span>
+              <Link href="/buyer/notifications" class="text-sm text-orange-600 hover:text-orange-700">View all</Link>
+            </div>
+            <div v-if="loadingNotifications" class="p-4 text-center text-gray-500 text-sm">Loading...</div>
+            <div v-else-if="notifications.length === 0" class="p-4 text-center text-gray-500 text-sm">No notifications</div>
+            <div v-else class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <div v-for="n in notifications.slice(0, 5)" :key="n.id" class="p-3 hover:bg-gray-50 cursor-pointer text-left" @click="router.visit(n.link || '/buyer/notifications'); showSidebarNotifications = false">
+                <p class="text-sm font-medium text-gray-900 truncate">{{ n.title || n.message }}</p>
+                <p class="text-xs text-gray-500 mt-0.5">{{ formatTime(n.created_at) }}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="relative">
+          <button type="button" class="imart-sidebar-icon" aria-label="Categories" title="Categories" @mouseenter="showSidebarCategoriesMenu" @mouseleave="hideSidebarCategoriesMenu">
+            <i class="bi bi-grid-3x3-gap"></i>
+          </button>
+          <div v-if="showSidebarCategories && (menuCategories?.length || 0) > 0" class="imart-sidebar-flyout imart-sidebar-flyout--wide" @mouseenter="showSidebarCategoriesMenu" @mouseleave="hideSidebarCategoriesMenu">
+            <div class="imart-sidebar-flyout-header"><span class="font-bold text-gray-900">Categories</span></div>
+            <div class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <Link v-for="c in menuCategories" :key="c.key" :href="`/products?category=${encodeURIComponent(c.slug || slugify(c.name) || c.key)}`" class="flex items-center gap-2 p-3 hover:bg-gray-50 text-gray-800 text-sm font-medium" @click="showSidebarCategories = false">
+                <i v-if="c.icon" class="bi text-gray-600" :class="c.icon"></i>
+                <span class="truncate">{{ c.name }}</span>
+              </Link>
+            </div>
+          </div>
+        </div>
+        <div class="relative">
+          <button type="button" class="imart-sidebar-icon" aria-label="History" title="Recently viewed" @mouseenter="showSidebarHistoryMenu" @mouseleave="hideSidebarHistoryMenu">
+            <i class="bi bi-clock-history"></i>
+          </button>
+          <div v-if="showSidebarHistory" class="imart-sidebar-flyout imart-sidebar-flyout--wide" @mouseenter="showSidebarHistoryMenu" @mouseleave="hideSidebarHistoryMenu">
+            <div class="imart-sidebar-flyout-header flex justify-between items-center">
+              <span class="font-bold text-gray-900">Recently viewed</span>
+              <Link v-if="isAuthenticated" href="/buyer/history" class="text-sm text-orange-600 hover:text-orange-700">View all</Link>
+            </div>
+            <div v-if="!isAuthenticated" class="p-4 text-center text-gray-500 text-sm">Log in to see your history</div>
+            <div v-else-if="loadingHistory" class="p-4 text-center text-gray-500 text-sm">Loading...</div>
+            <div v-else-if="browsingHistory.length === 0" class="p-4 text-center text-gray-500 text-sm">No recent views</div>
+            <div v-else class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <div v-for="p in browsingHistory.slice(0, 10)" :key="p.id" class="flex items-center gap-3 p-3 hover:bg-gray-50 cursor-pointer" @click="router.visit(`/products/${p.slug}`); showSidebarHistory = false">
+                <img :src="p.image || '/placeholder-product.jpg'" :alt="p.name" class="w-12 h-12 object-cover rounded flex-shrink-0" />
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-medium text-gray-900 truncate">{{ p.name }}</p>
+                  <p class="text-xs text-orange-600 font-semibold">{{ formatCurrency(getMinPrice(p)) }}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="imart-sidebar-icon" aria-label="Orders" title="My orders" @click="openOrdersModal">
+          <i class="bi bi-bag-check"></i>
+        </button>
         <button type="button" class="imart-sidebar-icon" aria-label="Messages" title="Messages">
           <i class="bi bi-chat-dots"></i>
         </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Help" title="Help">
+        <Link href="/contact" class="imart-sidebar-icon" aria-label="Help" title="Help">
           <i class="bi bi-question-circle"></i>
-        </button>
+        </Link>
         <div class="imart-sidebar-divider"></div>
-        <button type="button" class="imart-sidebar-icon" aria-label="Settings" title="Settings">
-          <i class="bi bi-gear"></i>
-        </button>
+        <Link href="/buyer/jobs" class="imart-sidebar-icon" aria-label="Jobs" title="Jobs">
+          <i class="bi bi-briefcase"></i>
+        </Link>
       </div>
     </aside>
+
+    <!-- Orders Modal -->
+    <Dialog :open="showOrdersModal" @update:open="setOrdersModalOpen">
+      <DialogContent class="max-w-4xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>My Orders</DialogTitle>
+        </DialogHeader>
+        <div v-if="!isAuthenticated" class="p-8 text-center text-gray-500">
+          <i class="bi bi-box-arrow-in-right text-4xl mb-4 text-gray-400"></i>
+          <p class="text-lg font-medium mb-2">Log in to view your orders</p>
+          <div class="flex gap-3 justify-center mt-4">
+            <Link href="/buyer/login" class="px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700">Login</Link>
+            <Link href="/buyer/register" class="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Register</Link>
+          </div>
+        </div>
+        <div v-else-if="loadingOrders" class="p-8 text-center text-gray-500">Loading orders...</div>
+        <div v-else-if="orders.length === 0" class="p-8 text-center text-gray-500">
+          <i class="bi bi-bag-x text-4xl mb-4 text-gray-400"></i>
+          <p class="text-lg font-medium mb-2">No orders yet</p>
+          <p class="text-sm text-gray-500 mb-4">Start shopping to see your orders here</p>
+          <Link href="/products" class="inline-block px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700">Browse products</Link>
+        </div>
+        <div v-else class="space-y-4">
+          <div v-for="order in orders" :key="order.id" class="border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow cursor-pointer" @click="router.visit(`/buyer/orders/${order.id}`)">
+            <div class="flex justify-between items-start mb-3">
+              <div>
+                <p class="font-semibold text-gray-900">Order #{{ order.order_number }}</p>
+                <p class="text-sm text-gray-500">{{ new Date(order.created_at).toLocaleDateString() }}</p>
+              </div>
+              <span :class="['px-3 py-1 rounded-full text-xs font-medium', getOrderStatusColor(order.status)]">{{ String(order.status).replace(/_/g, ' ').toUpperCase() }}</span>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
+              <div><p class="text-gray-500">Vendor</p><p class="font-medium text-gray-900">{{ order.vendor?.store_name || 'N/A' }}</p></div>
+              <div><p class="text-gray-500">Items</p><p class="font-medium text-gray-900">{{ order.items?.length || 0 }} item(s)</p></div>
+              <div><p class="text-gray-500">Total</p><p class="font-bold text-orange-600">{{ formatCurrency(order.total) }}</p></div>
+            </div>
+          </div>
+          <div class="pt-4 border-t border-gray-200 text-center">
+            <Link href="/buyer/orders" class="inline-block px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700" @click="setOrdersModalOpen(false)">View all orders</Link>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
 
     <!-- Top black strip -->
     <div class="imart-topbar hidden md:block">
@@ -962,48 +1235,21 @@ watch(compareIdsList, () => {
     <!-- Header -->
     <header class="imart-header" :class="{ 'imart-mobile-collapsed': isMobileHeaderCollapsed }" data-imart-menu-root="true">
       <div class="imart-container">
-        <!-- Mobile: logo + big search only -->
+        <!-- Mobile: logo + search; right = filter (no categories, no toggle left of logo) -->
         <div class="imart-header-mobile md:hidden">
-          <!-- Row 1: toggle + logo + categories dropdown -->
           <div class="imart-header-mobile-top">
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                class="imart-mobile-toggle"
-                aria-label="Toggle categories"
-                @click.stop="showMobileCategoriesMenu = !showMobileCategoriesMenu"
-              >
-                <i class="bi bi-list"></i>
-              </button>
-              <Link href="/" class="imart-logo" aria-label="Home">
-                <img :src="logoSrc" alt="Website Logo" class="imart-logo-img imart-logo-img--mobile" />
-              </Link>
-            </div>
-
-            <div class="relative">
-              <button
-                type="button"
-                class="imart-mobile-catbtn"
-                @click.stop="showMobileCategoriesMenu = !showMobileCategoriesMenu"
-                aria-label="Categories"
-              >
-                <i class="bi bi-grid mr-2"></i>
-                <span>Categories</span>
-                <i class="bi bi-chevron-down text-xs ml-2"></i>
-              </button>
-              <div v-if="showMobileCategoriesMenu" class="imart-mobile-catmenu">
-                <Link
-                  v-for="c in menuCategories"
-                  :key="c.key"
-                  :href="`/products?category=${encodeURIComponent(c.key)}`"
-                  class="imart-mobile-catitem"
-                  @click="showMobileCategoriesMenu = false"
-                >
-                  <i class="bi text-gray-800" :class="c.icon"></i>
-                  <span class="truncate">{{ c.name }}</span>
-                </Link>
-              </div>
-            </div>
+            <Link href="/" class="imart-logo" aria-label="Home">
+              <img :src="logoSrc" alt="Website Logo" class="imart-logo-img imart-logo-img--mobile" />
+            </Link>
+            <button
+              type="button"
+              class="imart-mobile-filter-btn"
+              aria-label="Open filters"
+              @click="showSidebar = !showSidebar"
+            >
+              <SlidersHorizontal class="h-5 w-5" />
+              <span v-if="activeFiltersCount > 0" class="imart-mobile-filter-badge">{{ activeFiltersCount }}</span>
+            </button>
           </div>
 
           <!-- Row 2: big search (80% width) -->
@@ -1013,8 +1259,8 @@ watch(compareIdsList, () => {
                 v-model="searchQuery" 
                 @input="handleSearchInput"
                 @keydown="handleSearchKeydown"
-                @focus="showSuggestions = searchSuggestions.length > 0"
-                @blur="setTimeout(() => showSuggestions = false, 200)"
+                @focus="handleSearchFocus"
+                @blur="handleSearchBlur"
                 class="imart-search-input" 
                 type="text" 
                 placeholder="Search products, brands..." 
@@ -1036,24 +1282,32 @@ watch(compareIdsList, () => {
                   :key="suggestion.id"
                   :href="`/products/${suggestion.slug}`"
                   :class="[
-                    'flex items-center gap-3 p-3 hover:bg-gray-50 transition-colors cursor-pointer',
+                    'flex items-center gap-3 p-3 hover:bg-gray-50 transition-colors cursor-pointer border-b border-gray-100 last:border-0',
                     index === selectedSuggestionIndex && 'bg-gray-50'
                   ]"
-                  @click="showSuggestions = false"
+                  @click="closeSuggestions"
                 >
-                  <img :src="suggestion.image" :alt="suggestion.name" class="w-12 h-12 object-cover rounded" />
+                  <img :src="getSuggestionImageUrl(suggestion.image)" :alt="suggestion.name" class="w-12 h-12 object-cover rounded flex-shrink-0" />
                   <div class="flex-1 min-w-0">
                     <div class="font-medium text-gray-900 truncate">{{ suggestion.name }}</div>
-                    <div class="text-sm text-gray-500">{{ suggestion.vendor }}</div>
+                    <div class="text-sm text-gray-500 truncate">{{ suggestion.vendor }}</div>
                   </div>
-                  <div class="text-sm font-semibold text-[#F68B1E]">{{ formatMoney(suggestion.price) }}</div>
+                  <div class="text-sm font-semibold text-[#F68B1E] flex-shrink-0">{{ formatMoney(suggestion.price) }}</div>
+                </Link>
+                <Link
+                  :href="`/products?search=${encodeURIComponent(searchQuery)}`"
+                  class="flex items-center justify-center gap-2 py-3 px-4 text-sm font-semibold text-[#F68B1E] hover:bg-amber-50 transition-colors border-t border-gray-100"
+                  @click="closeSuggestions"
+                >
+                  <i class="bi bi-search"></i>
+                  View all results for "{{ searchQuery }}"
                 </Link>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Desktop -->
+        <!-- Desktop: logo + search + filter (no categories in header) -->
         <div class="imart-header-inner hidden md:grid">
           <div class="imart-header-left">
             <Link href="/" class="imart-logo" aria-label="Home">
@@ -1062,39 +1316,6 @@ watch(compareIdsList, () => {
             <nav class="hidden lg:flex items-center gap-6 text-[15px]">
               <Link href="/buyer/jobs" class="imart-navlink">Jobs</Link>
               <Link href="/vendor/register" class="imart-navlink">Become a seller</Link>
-              <Link href="/logistics/register" class="imart-navlink">Hire Logistics Agent</Link>
-
-              <div class="relative">
-                <button
-                  type="button"
-                  class="imart-navpill"
-                  @mouseenter="openMenu('categories')"
-                  @click.stop="showCategoriesMenu = !showCategoriesMenu; showAccountMenu = false; showLanguageMenu = false"
-                >
-                  Categories <i class="bi bi-chevron-down ml-1 text-xs"></i>
-                </button>
-                <div
-                  class="relative"
-                  @mouseenter="openMenu('categories')"
-                  @mouseleave="scheduleCloseMenu('categories')"
-                >
-                  <div v-if="showCategoriesMenu" class="imart-menu imart-megamenu">
-                    <div class="imart-megamenu-inner">
-                      <div class="imart-megamenu-left imart-megamenu-left--solo">
-                        <Link
-                          v-for="c in menuCategories"
-                          :key="c.key"
-                          :href="`/products?category=${encodeURIComponent(c.key)}`"
-                          class="imart-megamenu-cat"
-                        >
-                          <i class="bi text-gray-800" :class="c.icon"></i>
-                          <span class="truncate">{{ c.name }}</span>
-                        </Link>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
             </nav>
           </div>
 
@@ -1104,8 +1325,8 @@ watch(compareIdsList, () => {
                 v-model="searchQuery" 
                 @input="handleSearchInput"
                 @keydown="handleSearchKeydown"
-                @focus="showSuggestions = searchSuggestions.length > 0"
-                @blur="setTimeout(() => showSuggestions = false, 200)"
+                @focus="handleSearchFocus"
+                @blur="handleSearchBlur"
                 @keyup.enter="applyFilters"
                 class="imart-search-input" 
                 type="text" 
@@ -1128,23 +1349,40 @@ watch(compareIdsList, () => {
                   :key="suggestion.id"
                   :href="`/products/${suggestion.slug}`"
                   :class="[
-                    'flex items-center gap-3 p-3 hover:bg-gray-50 transition-colors cursor-pointer',
+                    'flex items-center gap-3 p-3 hover:bg-gray-50 transition-colors cursor-pointer border-b border-gray-100 last:border-0',
                     index === selectedSuggestionIndex && 'bg-gray-50'
                   ]"
-                  @click="showSuggestions = false"
+                  @click="closeSuggestions"
                 >
-                  <img :src="suggestion.image" :alt="suggestion.name" class="w-12 h-12 object-cover rounded" />
+                  <img :src="getSuggestionImageUrl(suggestion.image)" :alt="suggestion.name" class="w-12 h-12 object-cover rounded flex-shrink-0" />
                   <div class="flex-1 min-w-0">
                     <div class="font-medium text-gray-900 truncate">{{ suggestion.name }}</div>
-                    <div class="text-sm text-gray-500">{{ suggestion.vendor }}</div>
+                    <div class="text-sm text-gray-500 truncate">{{ suggestion.vendor }}</div>
                   </div>
-                  <div class="text-sm font-semibold text-[#F68B1E]">{{ formatMoney(suggestion.price) }}</div>
+                  <div class="text-sm font-semibold text-[#F68B1E] flex-shrink-0">{{ formatMoney(suggestion.price) }}</div>
+                </Link>
+                <Link
+                  :href="`/products?search=${encodeURIComponent(searchQuery)}`"
+                  class="flex items-center justify-center gap-2 py-3 px-4 text-sm font-semibold text-[#F68B1E] hover:bg-amber-50 transition-colors border-t border-gray-100"
+                  @click="closeSuggestions"
+                >
+                  <i class="bi bi-search"></i>
+                  View all results for "{{ searchQuery }}"
                 </Link>
               </div>
             </div>
           </div>
 
           <div class="imart-header-right">
+            <button
+              type="button"
+              class="imart-header-filter-btn"
+              aria-label="Open filters"
+              @click="showSidebar = !showSidebar"
+            >
+              <SlidersHorizontal class="h-5 w-5" />
+              <span v-if="activeFiltersCount > 0" class="imart-header-filter-badge">{{ activeFiltersCount }}</span>
+            </button>
             <Link href="/contact" class="imart-navlink hidden md:inline">Support</Link>
 
             <!-- account -->
@@ -1217,7 +1455,7 @@ watch(compareIdsList, () => {
                               </p>
                             </div>
                             <button 
-                              @click.stop="router.post('/buyer/cart', { product_id: product.id, quantity: 1 })"
+                              @click.stop="addToCart(product)"
                               class="p-2 hover:bg-orange-100 dark:hover:bg-gray-600 rounded-lg transition-colors flex-shrink-0 opacity-0 group-hover:opacity-100"
                               title="Add to cart"
                             >
@@ -1257,7 +1495,7 @@ watch(compareIdsList, () => {
                     <Link href="/buyer/settings" class="imart-menu-link">
                       <i class="bi bi-person-badge mr-2 text-gray-700"></i> Your profile
                     </Link>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-ticket-perforated mr-2 text-gray-700"></i> Coupons &amp; offers
                     </Link>
                     <Link href="/buyer/wallet" class="imart-menu-link">
@@ -1322,7 +1560,7 @@ watch(compareIdsList, () => {
                     <div class="px-4 py-2 bg-orange-50 dark:bg-orange-900/20 border-b border-black/5">
                       <p class="text-xs font-semibold text-orange-700 dark:text-orange-300 mb-2">Shop as Buyer</p>
                     </div>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-cart3 mr-2 text-orange-600"></i> My Cart
                     </Link>
                     <Link href="/buyer/orders" class="imart-menu-link">
@@ -1387,7 +1625,7 @@ watch(compareIdsList, () => {
                     <div class="px-4 py-2 bg-orange-50 dark:bg-orange-900/20 border-b border-black/5">
                       <p class="text-xs font-semibold text-orange-700 dark:text-orange-300 mb-2">Shop as Buyer</p>
                     </div>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-cart3 mr-2 text-orange-600"></i> My Cart
                     </Link>
                     <Link href="/buyer/orders" class="imart-menu-link">
@@ -1416,7 +1654,7 @@ watch(compareIdsList, () => {
             </Link>
 
             <!-- cart -->
-            <Link href="/buyer/cart" class="imart-iconstack relative" aria-label="Cart" @click="handleCartClick">
+            <Link :href="cartUrl" class="imart-iconstack relative" aria-label="Cart" @click="handleCartClick">
               <span class="imart-iconchip relative">
                 <i class="bi bi-cart3"></i>
                 <span v-if="cartCountLocal > 0" class="imart-badge imart-badge--cart">{{ cartCountLocal }}</span>
@@ -1428,229 +1666,78 @@ watch(compareIdsList, () => {
       </div>
     </header>
 
-    <!-- Promotional Banner Slider -->
-    <section class="relative overflow-hidden h-52 md:h-60 lg:h-72">
-      <div 
-        v-for="(slide, index) in bannerSlides" 
+    <!-- Products page hero: approved banners only (admin or vendor, approved by admin). Full viewport width on desktop. -->
+    <section
+      v-if="bannerSlides.length > 0"
+      ref="productsHeroRef"
+      class="relative overflow-hidden w-full h-52 md:h-60 lg:h-72 bg-gray-100"
+    >
+      <div
+        v-for="(slide, index) in bannerSlides"
         :key="slide.id"
         :class="[
-          'absolute inset-0 bg-gradient-to-r transition-opacity duration-700',
-          `bg-gradient-to-r ${slide.gradient}`,
+          'absolute inset-0 transition-opacity duration-700',
           currentBannerSlide === index ? 'opacity-100 z-10' : 'opacity-0 z-0'
         ]"
       >
-        <div class="imart-container h-full relative z-10">
-          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 h-full items-center py-6">
-            <!-- Left Content -->
-            <div class="lg:col-span-2 flex flex-col justify-center h-full pr-4">
-              <!-- Main Title - Dynamic styling per slide -->
-              <div class="mb-3">
-                <h2 
-                  :class="[
-                    'text-2xl md:text-4xl lg:text-5xl font-black leading-tight drop-shadow-2xl mb-2 tracking-tight',
-                    index === 0 ? 'text-teal-900' : index === 1 ? 'text-purple-900' : 'text-green-900'
-                  ]"
-                >
-                  {{ slide.title }}
-                </h2>
-                <div class="flex items-center gap-3 flex-wrap mb-2">
-                  <span 
-                    class="text-3xl md:text-5xl lg:text-6xl font-black drop-shadow-2xl inline-flex items-baseline leading-none"
-                    :style="{
-                      fontFamily: '\'Brush Script MT\', \'Segoe Script\', cursive',
-                      color: index === 0 ? '#FACC15' : index === 1 ? '#FBBF24' : '#86EFAC',
-                      textShadow: '0 4px 12px rgba(0,0,0,0.4)',
-                      letterSpacing: '-1px'
-                    }"
-                  >
-                    {{ slide.subtitle }}
-                    <i 
-                      v-if="index === 0"
-                      class="bi bi-fire ml-1.5 text-xl md:text-2xl lg:text-3xl animate-pulse" 
-                      style="color: #F97316; filter: drop-shadow(0 2px 4px rgba(249, 115, 22, 0.5));"
-                    ></i>
-                    <i 
-                      v-else-if="index === 1"
-                      class="bi bi-sun ml-1.5 text-xl md:text-2xl lg:text-3xl animate-spin" 
-                      style="color: #F59E0B; filter: drop-shadow(0 2px 4px rgba(245, 158, 11, 0.5)); animation-duration: 3s;"
-                    ></i>
-                    <i 
-                      v-else
-                      class="bi bi-lightning-charge ml-1.5 text-xl md:text-2xl lg:text-3xl animate-pulse" 
-                      style="color: #10B981; filter: drop-shadow(0 2px 4px rgba(16, 185, 129, 0.5));"
-                    ></i>
-                  </span>
-                  <!-- Discount Badge -->
-                  <div class="relative w-16 h-16 md:w-20 md:h-20 lg:w-24 lg:h-24 flex-shrink-0 animate-bounce" style="animation-duration: 2s;">
-                    <div class="absolute inset-0 bg-red-600 rounded-full flex flex-col items-center justify-center shadow-2xl border-4 border-white/70 transform hover:scale-110 transition-transform">
-                      <span class="text-[8px] md:text-[10px] lg:text-xs font-extrabold text-white leading-tight tracking-wider">UP TO</span>
-                      <span class="text-xl md:text-2xl lg:text-3xl font-black text-white leading-none">{{ slide.discount }}</span>
-                      <span class="text-[8px] md:text-[10px] lg:text-xs font-extrabold text-white leading-tight tracking-wider">OFF</span>
-                    </div>
-                  </div>
-                </div>
-                
-                <!-- Description Text -->
-                <p 
-                  :class="[
-                    'text-base md:text-xl lg:text-2xl font-bold mb-3 drop-shadow-lg',
-                    index === 0 ? 'text-teal-800' : index === 1 ? 'text-purple-800' : 'text-green-800'
-                  ]"
-                >
-                  {{ slide.description }}
-                </p>
-                
-                <!-- Features -->
-                <div class="flex flex-wrap items-center gap-2 md:gap-3 mb-2">
-                  <div 
-                    :class="[
-                      'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs md:text-sm font-semibold shadow-md',
-                      index === 0 ? 'bg-white/90 text-teal-900' : index === 1 ? 'bg-white/90 text-purple-900' : 'bg-white/90 text-green-900'
-                    ]"
-                  >
-                    <i class="bi bi-truck text-sm"></i>
-                    <span>Free Shipping</span>
-                  </div>
-                  <div 
-                    :class="[
-                      'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs md:text-sm font-semibold shadow-md',
-                      index === 0 ? 'bg-white/90 text-teal-900' : index === 1 ? 'bg-white/90 text-purple-900' : 'bg-white/90 text-green-900'
-                    ]"
-                  >
-                    <i class="bi bi-shield-check text-sm"></i>
-                    <span class="hidden sm:inline">Secure Payment</span>
-                    <span class="sm:hidden">Secure</span>
-                  </div>
-                  <div 
-                    :class="[
-                      'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs md:text-sm font-semibold shadow-md',
-                      index === 0 ? 'bg-white/90 text-teal-900' : index === 1 ? 'bg-white/90 text-purple-900' : 'bg-white/90 text-green-900'
-                    ]"
-                  >
-                    <i class="bi bi-arrow-repeat text-sm"></i>
-                    <span class="hidden sm:inline">Easy Returns</span>
-                    <span class="sm:hidden">Returns</span>
-                  </div>
-                </div>
-              </div>
-              
-              <!-- CTA Button - Dynamic styling -->
-              <div>
-                <Link 
-                  :href="slide.link" 
-                  :class="[
-                    'inline-flex items-center gap-2 px-5 py-2.5 md:px-7 md:py-3 font-extrabold rounded-xl transition-all shadow-xl hover:shadow-2xl hover:scale-105 text-xs md:text-sm uppercase tracking-wide border-2',
-                    index === 0 
-                      ? 'bg-teal-900 hover:bg-teal-950 text-white border-white/30' 
-                      : index === 1 
-                      ? 'bg-purple-900 hover:bg-purple-950 text-white border-white/30'
-                      : 'bg-green-900 hover:bg-green-950 text-white border-white/30'
-                  ]"
-                >
-                  SHOP NOW <i class="bi bi-arrow-right text-sm animate-pulse"></i>
-                </Link>
-              </div>
-            </div>
-            
-            <!-- Right: Featured Products - Smaller images -->
-            <div class="lg:col-span-1 flex flex-col gap-2 lg:gap-3 h-full justify-center">
-              <div 
-                v-for="(product, idx) in (products.data || []).slice(0, 2)" 
-                :key="`banner-product-${product.id}-${idx}`"
-                class="bg-white/95 backdrop-blur-sm rounded-xl p-2 border border-white/30 hover:scale-105 transition-all duration-300 flex items-center gap-2"
+        <!-- Customizer-built banner: scale to cover full section width and height -->
+        <template v-if="slide.hasCustomizer && slide.banner_config">
+          <div class="w-full h-full flex items-center justify-center overflow-hidden bg-gray-100">
+            <div
+              class="h-full w-full flex items-center justify-center overflow-hidden"
+              style="min-width: 0; min-height: 0;"
+            >
+              <div
+                class="flex-shrink-0 origin-center"
+                :style="{
+                  width: isMobileView ? slide.slot_mobile_width + 'px' : slide.slot_desktop_width + 'px',
+                  height: isMobileView ? slide.slot_mobile_height + 'px' : slide.slot_desktop_height + 'px',
+                  transform: `scale(${getProductsBannerScale(slide)})`,
+                }"
               >
-                <Link :href="`/products/${product.slug}`" class="flex items-center gap-2 flex-1 min-w-0">
-                  <div class="w-16 h-16 md:w-20 md:h-20 flex-shrink-0 rounded-lg overflow-hidden bg-gray-100">
-                    <img 
-                      :src="product.images && product.images.length > 0 ? (product.images[0].startsWith('http') || product.images[0].startsWith('/storage/') ? product.images[0] : `/storage/${product.images[0]}`) : '/placeholder-product.jpg'"
-                      :alt="product.name"
-                      class="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div class="flex-1 min-w-0">
-                    <h3 class="font-bold text-gray-900 text-xs line-clamp-1 mb-1">{{ product.name }}</h3>
-                    <div class="flex items-center gap-1.5">
-                      <span class="text-sm font-black text-orange-600">{{ getPriceDisplay(product) }}</span>
-                      <span v-if="getOriginalPriceDisplay(product)" class="text-[9px] text-gray-400 line-through">{{ getOriginalPriceDisplay(product) }}</span>
-                    </div>
-                  </div>
-                </Link>
+                <BannerDesignPreview
+                  :config="slide.banner_config"
+                  :background-image-url="isMobileView ? (slide.mobile_image || slide.desktop_image) : slide.desktop_image"
+                  :background-color="isMobileView ? (slide.backgroundColorMobile || slide.backgroundColor) : slide.backgroundColor"
+                  :mode="isMobileView ? 'mobile' : 'desktop'"
+                  :width="(isMobileView ? slide.slot_mobile_width : slide.slot_desktop_width) + 'px'"
+                  :height="(isMobileView ? slide.slot_mobile_height : slide.slot_desktop_height) + 'px'"
+                  class="rounded-none border-0 shadow-none block"
+                />
               </div>
             </div>
           </div>
-        </div>
-        
-        <!-- Decorative Elements - Tropical Leaves -->
-        <div class="absolute inset-0 overflow-hidden pointer-events-none opacity-30">
-          <div 
-            v-if="index === 0"
-            class="absolute top-0 left-10 w-24 h-24 bg-teal-800/40 rounded-full blur-3xl transform rotate-12"
-          ></div>
-          <div 
-            v-if="index === 0"
-            class="absolute bottom-0 right-20 w-32 h-32 bg-teal-700/40 rounded-full blur-3xl transform -rotate-12"
-          ></div>
-          <!-- Tropical Leaf Silhouettes -->
-          <div 
-            v-if="index === 0"
-            class="absolute top-4 right-20 w-20 h-20 bg-teal-800/20 blur-2xl transform rotate-45"
-            style="clip-path: polygon(50% 0%, 0% 100%, 100% 100%);"
-          ></div>
-          <div 
-            v-if="index === 0"
-            class="absolute bottom-4 left-16 w-16 h-16 bg-teal-700/20 blur-2xl transform -rotate-30"
-            style="clip-path: polygon(50% 0%, 0% 100%, 100% 100%);"
-          ></div>
-          <div 
-            v-if="index === 1"
-            class="absolute top-0 left-10 w-32 h-32 bg-pink-700 rounded-full blur-3xl transform rotate-12"
-          ></div>
-          <div 
-            v-if="index === 1"
-            class="absolute bottom-0 right-20 w-40 h-40 bg-rose-600 rounded-full blur-3xl transform -rotate-12"
-          ></div>
-          <div 
-            v-if="index === 2"
-            class="absolute top-0 left-10 w-32 h-32 bg-emerald-700 rounded-full blur-3xl transform rotate-12"
-          ></div>
-          <div 
-            v-if="index === 2"
-            class="absolute bottom-0 right-20 w-40 h-40 bg-lime-600 rounded-full blur-3xl transform -rotate-12"
-          ></div>
-        </div>
+        </template>
+        <!-- Image-only banner -->
+        <template v-else>
+          <Link :href="slide.button_link || '/products'" class="block w-full h-full">
+            <img
+              :src="slide.desktop_image"
+              :alt="slide.title || 'Banner'"
+              class="hidden md:block w-full h-full object-cover"
+            />
+            <img
+              :src="slide.mobile_image || slide.desktop_image"
+              :alt="slide.title || 'Banner'"
+              class="md:hidden w-full h-full object-cover"
+            />
+          </Link>
+        </template>
       </div>
-      
-      <!-- Slider Dots -->
-      <div class="absolute bottom-2 left-1/2 transform -translate-x-1/2 z-20 flex gap-2">
+      <!-- Slider dots -->
+      <div v-if="bannerSlides.length > 1" class="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 flex gap-2">
         <button
-          v-for="(slide, index) in bannerSlides"
+          v-for="(slide, idx) in bannerSlides"
           :key="`dot-${slide.id}`"
-          @click="currentBannerSlide = index"
+          @click="currentBannerSlide = idx"
           :class="[
             'w-2 h-2 rounded-full transition-all duration-300',
-            currentBannerSlide === index 
-              ? 'bg-white w-8 shadow-lg' 
-              : 'bg-white/50 hover:bg-white/75'
+            currentBannerSlide === idx ? 'bg-white w-8 shadow-lg' : 'bg-white/50 hover:bg-white/75'
           ]"
-          :aria-label="`Go to slide ${index + 1}`"
-        ></button>
+          :aria-label="`Go to slide ${idx + 1}`"
+        />
       </div>
     </section>
-
-    <!-- Filter Icon Button - Fixed Right Side -->
-    <button
-      @click="showSidebar = !showSidebar"
-      class="fixed right-6 top-1/2 -translate-y-1/2 z-50 w-14 h-14 rounded-full bg-gradient-to-br from-orange-500 via-orange-600 to-red-500 text-white shadow-2xl hover:shadow-orange-500/50 transition-all duration-300 hover:scale-110 flex items-center justify-center group"
-      aria-label="Open filters"
-    >
-      <SlidersHorizontal class="h-6 w-6 group-hover:rotate-90 transition-transform duration-300" />
-      <span 
-        v-if="activeFiltersCount > 0" 
-        class="absolute -top-1 -right-1 w-6 h-6 rounded-full bg-red-600 text-white text-xs font-bold flex items-center justify-center border-2 border-white"
-      >
-        {{ activeFiltersCount }}
-      </span>
-    </button>
 
     <!-- Toolbar - Full Width Background -->
     <div class="w-full py-2" style="background: linear-gradient(135deg, #fff5f0 0%, #ffe8d6 25%, #ffddd0 50%, #ffe8d6 75%, #fff5f0 100%);">
@@ -1662,15 +1749,15 @@ watch(compareIdsList, () => {
           <div class="absolute top-1/2 left-1/2 w-72 h-72 bg-yellow-200 rounded-full blur-3xl -translate-x-1/2 -translate-y-1/2"></div>
         </div>
         
-        <div class="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-4 px-4 lg:px-6">
-          <!-- View Mode -->
-          <div class="flex items-center gap-3 flex-shrink-0">
-            <span class="text-xs font-bold text-gray-800 whitespace-nowrap">View:</span>
+        <div class="relative z-10 flex flex-row flex-nowrap items-center justify-start gap-3 sm:gap-4 px-4 lg:px-6 overflow-x-auto min-h-[44px]">
+          <!-- View + Sort + Show in one line; labels hidden below md so it fits -->
+          <div class="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+            <span class="text-xs font-bold text-gray-800 whitespace-nowrap hidden md:inline">View:</span>
             <div class="flex gap-1.5 bg-white/90 backdrop-blur-sm p-1 rounded-xl border border-orange-200/60">
               <button
                 @click="setViewMode('grid')"
                 :class="[
-                  'px-3 py-1.5 rounded-lg transition-all duration-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap',
+                  'px-2 sm:px-3 py-1.5 rounded-lg transition-all duration-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap',
                   viewMode === 'grid' 
                     ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white transform scale-105' 
                     : 'text-gray-700 hover:text-orange-600 hover:bg-orange-50/50'
@@ -1682,7 +1769,7 @@ watch(compareIdsList, () => {
               <button
                 @click="setViewMode('list')"
                 :class="[
-                  'px-3 py-1.5 rounded-lg transition-all duration-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap',
+                  'px-2 sm:px-3 py-1.5 rounded-lg transition-all duration-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap',
                   viewMode === 'list' 
                     ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white transform scale-105' 
                     : 'text-gray-700 hover:text-orange-600 hover:bg-orange-50/50'
@@ -1694,37 +1781,34 @@ watch(compareIdsList, () => {
             </div>
           </div>
 
-          <!-- Sort and Show -->
-          <div class="flex items-center gap-3 flex-wrap justify-center lg:justify-end">
-            <!-- Sort -->
-            <div class="flex items-center gap-2 flex-shrink-0">
-              <label class="text-xs font-bold text-gray-800 whitespace-nowrap">Sort:</label>
-              <select
-                v-model="sortBy"
-                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/90 backdrop-blur-sm border border-orange-200/60 text-gray-800 focus:ring-2 focus:ring-orange-400 focus:border-orange-400 min-w-[140px] transition-all hover:bg-white hover:border-orange-300"
-              >
-                <option value="newest">Newest First</option>
-                <option value="price_low">Price: Low to High</option>
-                <option value="price_high">Price: High to Low</option>
-                <option value="name_asc">Name: A to Z</option>
-                <option value="name_desc">Name: Z to A</option>
-                <option value="rating">Highest Rated</option>
-              </select>
-            </div>
+          <div class="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+            <span class="text-xs font-bold text-gray-800 whitespace-nowrap hidden md:inline">Sort:</span>
+            <select
+              v-model="sortBy"
+              class="px-2 sm:px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/90 backdrop-blur-sm border border-orange-200/60 text-gray-800 focus:ring-2 focus:ring-orange-400 focus:border-orange-400 min-w-[100px] sm:min-w-[140px] transition-all hover:bg-white hover:border-orange-300 flex-shrink-0"
+              title="Sort by"
+            >
+              <option value="newest">Newest First</option>
+              <option value="price_low">Price: Low to High</option>
+              <option value="price_high">Price: High to Low</option>
+              <option value="name_asc">Name: A to Z</option>
+              <option value="name_desc">Name: Z to A</option>
+              <option value="rating">Highest Rated</option>
+            </select>
+          </div>
 
-            <!-- Show Per Page -->
-            <div class="flex items-center gap-2 flex-shrink-0">
-              <label class="text-xs font-bold text-gray-800 whitespace-nowrap">Show:</label>
-              <select
-                v-model="perPage"
-                class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/90 backdrop-blur-sm border border-orange-200/60 text-gray-800 focus:ring-2 focus:ring-orange-400 focus:border-orange-400 transition-all hover:bg-white hover:border-orange-300"
-              >
-                <option value="12">12</option>
-                <option value="24">24</option>
-                <option value="48">48</option>
-                <option value="96">96</option>
-              </select>
-            </div>
+          <div class="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+            <span class="text-xs font-bold text-gray-800 whitespace-nowrap hidden md:inline">Show:</span>
+            <select
+              v-model="perPage"
+              class="px-2 sm:px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/90 backdrop-blur-sm border border-orange-200/60 text-gray-800 focus:ring-2 focus:ring-orange-400 focus:border-orange-400 transition-all hover:bg-white hover:border-orange-300 flex-shrink-0"
+              title="Show per page"
+            >
+              <option value="12">12</option>
+              <option value="24">24</option>
+              <option value="48">48</option>
+              <option value="96">96</option>
+            </select>
           </div>
         </div>
       </div>
@@ -2074,7 +2158,7 @@ watch(compareIdsList, () => {
                 :key="product.id"
                 class="group relative bg-white dark:bg-gray-800 rounded-lg shadow-md hover:shadow-xl transition-all duration-300 overflow-hidden border border-gray-200 dark:border-gray-700"
               >
-                <Link :href="`/products/${product.slug}`" class="block">
+                <Link :href="productUrl(product)" class="block">
                   <!-- Product Image -->
                   <div 
                     class="relative overflow-hidden bg-gray-100 dark:bg-gray-700 aspect-square"
@@ -2089,6 +2173,10 @@ watch(compareIdsList, () => {
                     <div v-if="product.is_promoted" class="absolute top-2 left-2 z-20 bg-[#F68B1E] text-white px-2 py-1 rounded text-xs font-medium flex items-center gap-1 shadow-md">
                       <i class="bi bi-star-fill text-[10px]"></i>
                       <span>PROMOTED</span>
+                    </div>
+                    <div v-if="product.is_sponsored" class="absolute top-2 z-20 text-white px-2 py-1 rounded text-xs font-medium flex items-center gap-1 shadow-md bg-indigo-600" :class="product.is_promoted ? 'left-2 mt-6' : 'left-2'">
+                      <i class="bi bi-megaphone-fill text-[10px]"></i>
+                      <span>ADS</span>
                     </div>
                     <div v-if="getDiscountPercentage(product) > 0" class="absolute top-2 right-2 z-20 bg-red-600 text-white px-2 py-1 rounded text-xs font-medium flex items-center gap-1 shadow-md">
                       <i class="bi bi-tag-fill text-[10px]"></i>
@@ -2166,7 +2254,7 @@ watch(compareIdsList, () => {
               >
                 <div class="p-6 flex flex-col lg:flex-row gap-6">
                   <!-- Product Image -->
-                  <Link :href="`/products/${product.slug}`" class="flex-shrink-0">
+                  <Link :href="productUrl(product)" class="flex-shrink-0">
                     <div class="relative w-full lg:w-80 h-64 lg:h-80 overflow-hidden rounded-xl bg-gray-100 group-hover:scale-105 transition-transform duration-300">
                       <img
                         :src="product.images && product.images.length > 0 ? (product.images[0].startsWith('http') || product.images[0].startsWith('/storage/') ? product.images[0] : `/storage/${product.images[0]}`) : '/placeholder-product.jpg'"
@@ -2178,6 +2266,10 @@ watch(compareIdsList, () => {
                         <div v-if="product.is_promoted" class="bg-gradient-to-r from-orange-500 to-red-500 text-white px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 shadow-md">
                           <i class="bi bi-star-fill text-xs"></i>
                           <span>PROMOTED</span>
+                        </div>
+                        <div v-if="product.is_sponsored" class="bg-indigo-600 text-white px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 shadow-md">
+                          <i class="bi bi-megaphone-fill text-xs"></i>
+                          <span>ADS</span>
                         </div>
                         <div v-if="getDiscountPercentage(product) > 0" class="bg-red-600 text-white px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 shadow-md">
                           <i class="bi bi-tag-fill text-xs"></i>
@@ -2204,7 +2296,7 @@ watch(compareIdsList, () => {
                     <div>
                       <!-- Product Name & Vendor -->
                       <div class="mb-3">
-                        <Link :href="`/products/${product.slug}`" class="block">
+                        <Link :href="productUrl(product)" class="block">
                           <h3 class="text-xl lg:text-2xl font-semibold text-gray-900 mb-2 hover:text-orange-600 transition-colors line-clamp-2">
                             {{ product.name }}
                           </h3>
@@ -2295,7 +2387,7 @@ watch(compareIdsList, () => {
                         <span>Add to Cart</span>
                       </button>
                       <Link
-                        :href="`/products/${product.slug}`"
+                        :href="productUrl(product)"
                         class="px-3 py-2 border border-orange-500 text-orange-600 text-sm font-medium rounded-md hover:bg-orange-500 hover:text-white transition-all flex items-center justify-center gap-2 whitespace-nowrap"
                       >
                         <i class="bi bi-eye"></i>
@@ -2352,6 +2444,31 @@ watch(compareIdsList, () => {
         </div>
       </div>
     </div>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="imart-bottomnav md:hidden" aria-label="Bottom navigation">
+      <Link href="/" class="imart-bottomnav-item" :class="{ 'imart-bottomnav-item-active': currentPath === '/' || currentPath.startsWith('/homepage2') }">
+        <i class="bi bi-house-door-fill"></i>
+        <span>Home</span>
+      </Link>
+      <Link href="/jobs" class="imart-bottomnav-item" :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/jobs') }">
+        <i class="bi bi-briefcase-fill"></i>
+        <span>Jobs</span>
+      </Link>
+      <Link href="/products" class="imart-bottomnav-item" :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/products') }">
+        <i class="bi bi-search-heart-fill"></i>
+        <span>Search</span>
+      </Link>
+      <Link href="/buyer/profile" class="imart-bottomnav-item" :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/buyer/profile') }">
+        <i class="bi bi-person-circle"></i>
+        <span>Account</span>
+      </Link>
+      <Link :href="cartUrl" class="imart-bottomnav-item imart-bottomnav-cart" :class="{ 'imart-bottomnav-item-active': currentPath.startsWith('/guest/cart') || currentPath.startsWith('/buyer/cart') }">
+        <i class="bi bi-cart-check-fill"></i>
+        <span>Cart</span>
+        <span v-if="cartCountLocal > 0" class="imart-bottomnav-badge">{{ cartCountLocal }}</span>
+      </Link>
+    </nav>
   </div>
 </template>
 
@@ -2389,21 +2506,87 @@ watch(compareIdsList, () => {
   .imart-container{ padding: 0 14px; }
   .imart-bg{ padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
 }
+@media (max-width: 767px){
+  .products-page-root{ padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+}
 
 .imart-bg{
   background: linear-gradient(180deg, #fff6ef 0%, #ffe2d7 10%, #ffb787 55%, #ffb6a7 100%);
 }
 
+/* Mobile bottom nav */
+.imart-bottomnav{
+  display: none;
+  font-family: 'Plus Jakarta Sans', 'DM Sans', 'Inter', system-ui, sans-serif;
+}
+@media (max-width: 767px){
+  .imart-bottomnav{
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 95;
+    background: rgba(255,255,255,.96);
+    backdrop-filter: blur(12px);
+    border-top: 1px solid rgba(0,0,0,.08);
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    padding: 8px 6px 10px;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    box-shadow: 0 -4px 20px rgba(0,0,0,.06);
+  }
+}
+.imart-bottomnav-item{
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  color: #4b5563;
+  font-weight: 600;
+  font-size: 11px;
+  font-family: inherit;
+  letter-spacing: 0.01em;
+  position: relative;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+.imart-bottomnav-item i{
+  font-size: 20px;
+  color: #374151;
+  transition: color 0.2s ease, transform 0.2s ease;
+}
+.imart-bottomnav-item-active{ color: #ea580c; }
+.imart-bottomnav-item-active i{ color: #ea580c; }
+.imart-bottomnav-item:hover{ color: #ea580c; }
+.imart-bottomnav-item:hover i{ color: #ea580c; transform: scale(1.05); }
+.imart-bottomnav-badge{
+  position: absolute;
+  top: -4px;
+  right: calc(50% - 22px);
+  min-width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  padding: 0 6px;
+  background: linear-gradient(135deg, #f97316, #ef4444);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: inherit;
+  display: grid;
+  place-items: center;
+  border: 2px solid rgba(255,255,255,.96);
+  box-shadow: 0 2px 8px rgba(249,115,22,.4);
+}
+
 .imart-topbar{
   background: #0b0b0b;
   color: #fff;
-  font-size: 14px;
+  font-size: 13px;
 }
 .imart-topbar-inner{
   display: grid;
   grid-template-columns: 1fr auto 1fr;
-  gap: 12px;
-  padding: 10px 0;
+  gap: 10px;
+  padding: 6px 0;
   align-items: center;
 }
 .imart-topbar-left,.imart-topbar-center,.imart-topbar-right{ display:flex; align-items:center; gap:12px; }
@@ -2437,10 +2620,72 @@ watch(compareIdsList, () => {
   background: linear-gradient(90deg, #ffb07a 0%, #ff7a62 38%, #ff6a5f 62%, #ff5c57 100%);
   border-bottom: 1px solid rgba(0,0,0,.08);
 }
-.imart-header-inner{
-  gap: 20px;
+@media (max-width: 767px){
+  .imart-header{ position: relative; top: auto; }
+}
+.imart-mobile-filter-btn{
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: flex;
   align-items: center;
-  padding: 14px 0;
+  justify-content: center;
+  background: rgba(255,255,255,.7);
+  border: 1px solid rgba(0,0,0,.1);
+  color: #374151;
+  position: relative;
+  flex-shrink: 0;
+}
+.imart-mobile-filter-btn:hover{ background: rgba(255,255,255,.95); color: #f97316; }
+.imart-mobile-filter-badge{
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.imart-header-filter-btn{
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255,255,255,.7);
+  border: 1px solid rgba(0,0,0,.1);
+  color: #374151;
+  position: relative;
+}
+.imart-header-filter-btn:hover{ background: rgba(255,255,255,.95); color: #f97316; }
+.imart-header-filter-badge{
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.imart-header-inner{
+  gap: 14px;
+  align-items: center;
+  padding: 8px 0;
 }
 @media (min-width: 768px){
   .imart-header-inner{
@@ -2460,8 +2705,8 @@ watch(compareIdsList, () => {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 12px;
-    padding: 12px 0;
+    gap: 8px;
+    padding: 8px 0;
   }
   .imart-header-mobile-top{
     display: flex;
@@ -2480,17 +2725,17 @@ watch(compareIdsList, () => {
 }
 .imart-header.imart-mobile-collapsed .imart-header-mobile{
   gap: 0;
-  padding: 10px 0;
+  padding: 6px 0;
 }
 .imart-header.imart-mobile-collapsed .imart-header-mobile-top{
   display: none;
 }
 .imart-logo-img--mobile{
-  height: 38px;
+  height: 34px;
 }
 .imart-mobile-toggle{
-  width: 42px;
-  height: 42px;
+  width: 38px;
+  height: 38px;
   border-radius: 12px;
   display: grid;
   place-items: center;
@@ -2499,8 +2744,8 @@ watch(compareIdsList, () => {
   font-size: 20px;
 }
 .imart-mobile-catbtn{
-  height: 42px;
-  padding: 0 12px;
+  height: 38px;
+  padding: 0 10px;
   border-radius: 12px;
   display: inline-flex;
   align-items: center;
@@ -2559,7 +2804,7 @@ watch(compareIdsList, () => {
   gap: 10px;
 }
 .imart-logo-img{
-  height: 46px;
+  height: 40px;
   width: auto;
   object-fit: contain;
 }
@@ -2807,6 +3052,21 @@ watch(compareIdsList, () => {
   height: 1px;
   background: linear-gradient(90deg, rgba(249,115,22,.15), rgba(239,68,68,.15));
   margin: 4px 0;
+}
+.imart-sidebar-badge{
+  position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9999px;
+  background: linear-gradient(135deg, #f97316, #ef4444); color: #fff; font-size: 11px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center; border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15);
+}
+.imart-sidebar-flyout{
+  position: absolute; left: calc(100% + 8px); top: 0; width: 320px; max-width: min(320px, calc(100vw - 100px));
+  background: #fff; border-radius: 12px; box-shadow: 0 18px 40px rgba(0,0,0,.18); border: 1px solid rgba(0,0,0,.08);
+  z-index: 200; overflow: hidden;
+}
+.imart-sidebar-flyout--wide{ width: 280px; max-width: min(280px, calc(100vw - 100px)); }
+.imart-sidebar-flyout-header{
+  display: flex; align-items: center; justify-content: space-between; padding: 12px 14px;
+  border-bottom: 1px solid rgba(0,0,0,.08); background: rgba(255,255,255,.95);
 }
 
 @media (min-width: 1024px){

@@ -2,6 +2,10 @@
 import { ref, computed, onMounted, watch, nextTick, onBeforeUnmount } from 'vue'
 import { Link, router, Head, usePage } from '@inertiajs/vue3'
 import { toast } from 'vue-sonner'
+import Dialog from '@/components/ui/dialog.vue'
+import DialogContent from '@/components/ui/dialog-content.vue'
+import DialogHeader from '@/components/ui/dialog-header.vue'
+import DialogTitle from '@/components/ui/dialog-title.vue'
 
 const props = defineProps({
   product: { type: Object, required: true },
@@ -10,6 +14,8 @@ const props = defineProps({
   averageRating: { type: Number, default: 0 },
   totalReviews: { type: Number, default: 0 },
   ratingDistribution: { type: Object, default: () => ({ 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 }) },
+  vendorAverageRating: { type: Number, default: 0 },
+  vendorTotalRatings: { type: Number, default: 0 },
   inCart: { type: Boolean, default: false },
   cartQuantity: { type: Number, default: 0 },
   isFavorite: { type: Boolean, default: false },
@@ -84,6 +90,110 @@ const logoutRoute = computed(() => {
 const isAuthenticated = computed(() => {
   return !!page.props.auth?.user || !!page.props.admin?.user
 })
+const cartUrl = computed(() => (isAuthenticated.value ? '/buyer/cart' : '/guest/cart'))
+
+// Sidebar: browsing history, notifications, categories, orders modal
+const browsingHistory = ref([])
+const loadingHistory = ref(false)
+const fetchBrowsingHistory = async () => {
+  if (!isAuthenticated.value || loadingHistory.value) return
+  loadingHistory.value = true
+  try {
+    const res = await fetch('/buyer/history/today')
+    const data = await res.json()
+    browsingHistory.value = data.products || []
+  } catch (e) { console.error('Fetch history:', e) }
+  finally { loadingHistory.value = false }
+}
+const getMinPrice = (p) => {
+  if (p?.price_data?.min != null) return p.price_data.min
+  if (p?.type === 'variable' && p?.variations?.length) {
+    const prices = p.variations.map(v => v.sale_price ?? v.price).filter(Boolean).sort((a, b) => a - b)
+    return prices[0] ?? p.sale_price ?? p.price ?? 0
+  }
+  return p?.sale_price ?? p?.price ?? 0
+}
+const showSidebarNotifications = ref(false)
+const notifications = ref([])
+const unreadNotificationCount = ref(0)
+const loadingNotifications = ref(false)
+const fetchNotifications = async () => {
+  if (!isAuthenticated.value || loadingNotifications.value) return
+  loadingNotifications.value = true
+  try {
+    const res = await fetch('/buyer/notifications?limit=10', {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      const data = await res.json()
+      notifications.value = data.notifications || []
+      unreadNotificationCount.value = data.unreadCount ?? 0
+    }
+  } catch (e) { console.error('Fetch notifications:', e) }
+  finally { loadingNotifications.value = false }
+}
+const onSidebarNotificationsEnter = () => {
+  showSidebarNotifications.value = true
+  if (isAuthenticated.value) fetchNotifications()
+}
+const showSidebarCategories = ref(false)
+let sidebarCategoriesTimer = null
+const showSidebarCategoriesMenu = () => {
+  if (sidebarCategoriesTimer) clearTimeout(sidebarCategoriesTimer)
+  showSidebarCategories.value = true
+}
+const hideSidebarCategoriesMenu = () => {
+  sidebarCategoriesTimer = setTimeout(() => { showSidebarCategories.value = false }, 180)
+}
+const showSidebarHistory = ref(false)
+let sidebarHistoryTimer = null
+const showSidebarHistoryMenu = () => {
+  if (sidebarHistoryTimer) clearTimeout(sidebarHistoryTimer)
+  if (isAuthenticated.value && browsingHistory.value.length === 0) fetchBrowsingHistory()
+  showSidebarHistory.value = true
+}
+const hideSidebarHistoryMenu = () => {
+  sidebarHistoryTimer = setTimeout(() => { showSidebarHistory.value = false }, 180)
+}
+const showOrdersModal = ref(false)
+const orders = ref([])
+const loadingOrders = ref(false)
+const fetchOrders = async () => {
+  if (!isAuthenticated.value || loadingOrders.value) return
+  loadingOrders.value = true
+  try {
+    const res = await fetch('/buyer/orders?limit=20', {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+    })
+    if (res.ok) {
+      const data = await res.json()
+      orders.value = data.orders || []
+    }
+  } catch (e) { console.error('Fetch orders:', e) }
+  finally { loadingOrders.value = false }
+}
+const openOrdersModal = () => {
+  showOrdersModal.value = true
+  if (isAuthenticated.value && orders.value.length === 0) fetchOrders()
+}
+const setOrdersModalOpen = (v) => { showOrdersModal.value = !!v }
+const formatTime = (dateString) => {
+  if (!dateString) return ''
+  const d = new Date(dateString), now = new Date(), diff = now - d
+  const m = Math.floor(diff / 60000), h = Math.floor(diff / 3600000), day = Math.floor(diff / 86400000)
+  if (m < 1) return 'Just now'
+  if (m < 60) return `${m}m ago`
+  if (h < 24) return `${h}h ago`
+  if (day < 7) return `${day}d ago`
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+const getOrderStatusColor = (status) => {
+  const map = { pending: 'bg-yellow-100 text-yellow-800', processing: 'bg-blue-100 text-blue-800', picked: 'bg-purple-100 text-purple-800', shipped: 'bg-indigo-100 text-indigo-800', delivered: 'bg-green-100 text-green-800', completed: 'bg-gray-100 text-gray-800', cancelled: 'bg-red-100 text-red-800' }
+  return map[status] || map.pending
+}
+const slugifyCat = (s) => (s || '').toString().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')
 
 const updateIsDesktop = () => { isDesktop.value = window.innerWidth >= 1024 }
 const updateMobileHeaderCollapsed = () => {
@@ -179,10 +289,20 @@ const onDocClick = (e) => {
   closeAllMenus()
 }
 
-onMounted(() => document.addEventListener('click', onDocClick))
+let notificationsPollInterval = null
+onMounted(() => {
+  document.addEventListener('click', onDocClick)
+  if (isAuthenticated.value) {
+    fetchNotifications()
+    notificationsPollInterval = setInterval(fetchNotifications, 60000)
+  }
+})
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
   Object.values(hoverCloseTimers).forEach((t) => t && clearTimeout(t))
+  if (sidebarCategoriesTimer) clearTimeout(sidebarCategoriesTimer)
+  if (sidebarHistoryTimer) clearTimeout(sidebarHistoryTimer)
+  if (notificationsPollInterval) clearInterval(notificationsPollInterval)
 })
 
 const categoryIcon = (name) => {
@@ -453,9 +573,7 @@ const addToCart = () => {
     return
   }
   
-  const isAuth = page.props.auth?.user || page.props.auth?.buyer || page.props.admin?.user
-  const cartUrl = isAuth ? '/buyer/cart' : '/guest/cart'
-  router.post(cartUrl, {
+  router.post(cartUrl.value, {
     product_id: props.product.id,
     variation_id: selectedVariation.value?.id || null,
     quantity: quantity.value,
@@ -573,14 +691,21 @@ watch(selectedAttributes, (newAttrs) => {
   }
 }, { deep: true })
 
-// Use rating distribution from backend (calculated from ALL reviews, not just paginated)
+// Safe rating data - ensure we always have valid values for display
+const productRating = computed(() => Number(props.averageRating) || 0)
+const productReviewCount = computed(() => Number(props.totalReviews) || 0)
+const storeRating = computed(() => Number(props.vendorAverageRating) || 0)
+const storeRatingCount = computed(() => Number(props.vendorTotalRatings) || 0)
+const reviewsList = computed(() => props.reviews?.data ?? [])
 const ratingDistribution = computed(() => {
-  return props.ratingDistribution || { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 }
+  const dist = props.ratingDistribution || {}
+  return { 5: dist[5] ?? 0, 4: dist[4] ?? 0, 3: dist[3] ?? 0, 2: dist[2] ?? 0, 1: dist[1] ?? 0 }
 })
 
 const getRatingPercentage = (rating) => {
-  if (props.totalReviews === 0) return 0
-  return (ratingDistribution.value[rating] / props.totalReviews) * 100
+  const total = productReviewCount.value
+  if (total === 0) return 0
+  return ((ratingDistribution.value[rating] ?? 0) / total) * 100
 }
 
 // Get variation image for a specific attribute value
@@ -734,30 +859,124 @@ watch(() => selectedImageIndex.value, (newIndex) => {
         <Link href="/" class="imart-sidebar-icon" aria-label="Home" title="Home">
           <i class="bi bi-house-door"></i>
         </Link>
-        <button type="button" class="imart-sidebar-icon" aria-label="Search" title="Search">
+        <Link href="/products" class="imart-sidebar-icon" aria-label="Search" title="Search">
           <i class="bi bi-search"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Notifications" title="Notifications">
-          <i class="bi bi-bell"></i>
-        </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Gifts" title="Gifts">
-          <i class="bi bi-gift"></i>
-        </button>
-        <Link href="/homepage2" class="imart-sidebar-icon" aria-label="Flash Deals" title="Flash Deals">
-          <i class="bi bi-lightning-charge"></i>
         </Link>
+        <div class="relative">
+          <button type="button" class="imart-sidebar-icon relative" aria-label="Notifications" title="Notifications" @mouseenter="onSidebarNotificationsEnter" @mouseleave="showSidebarNotifications = false">
+            <i class="bi bi-bell"></i>
+            <span v-if="isAuthenticated && unreadNotificationCount > 0" class="imart-sidebar-badge">{{ unreadNotificationCount > 9 ? '9+' : unreadNotificationCount }}</span>
+          </button>
+          <div v-if="showSidebarNotifications && isAuthenticated" class="imart-sidebar-flyout" @mouseenter="showSidebarNotifications = true" @mouseleave="showSidebarNotifications = false">
+            <div class="imart-sidebar-flyout-header">
+              <span class="font-bold text-gray-900">Notifications</span>
+              <Link href="/buyer/notifications" class="text-sm text-orange-600 hover:text-orange-700">View all</Link>
+            </div>
+            <div v-if="loadingNotifications" class="p-4 text-center text-gray-500 text-sm">Loading...</div>
+            <div v-else-if="notifications.length === 0" class="p-4 text-center text-gray-500 text-sm">No notifications</div>
+            <div v-else class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <div v-for="n in notifications.slice(0, 5)" :key="n.id" class="p-3 hover:bg-gray-50 cursor-pointer text-left" @click="router.visit(n.link || '/buyer/notifications'); showSidebarNotifications = false">
+                <p class="text-sm font-medium text-gray-900 truncate">{{ n.title || n.message }}</p>
+                <p class="text-xs text-gray-500 mt-0.5">{{ formatTime(n.created_at) }}</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="relative">
+          <button type="button" class="imart-sidebar-icon" aria-label="Categories" title="Categories" @mouseenter="showSidebarCategoriesMenu" @mouseleave="hideSidebarCategoriesMenu">
+            <i class="bi bi-grid-3x3-gap"></i>
+          </button>
+          <div v-if="showSidebarCategories && (menuCategories?.length || 0) > 0" class="imart-sidebar-flyout imart-sidebar-flyout--wide" @mouseenter="showSidebarCategoriesMenu" @mouseleave="hideSidebarCategoriesMenu">
+            <div class="imart-sidebar-flyout-header"><span class="font-bold text-gray-900">Categories</span></div>
+            <div class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <Link v-for="c in menuCategories" :key="c.key" :href="`/products?category=${encodeURIComponent(c.key)}`" class="flex items-center gap-2 p-3 hover:bg-gray-50 text-gray-800 text-sm font-medium" @click="showSidebarCategories = false">
+                <i v-if="c.icon" class="bi text-gray-600" :class="c.icon"></i>
+                <span class="truncate">{{ c.name }}</span>
+              </Link>
+            </div>
+          </div>
+        </div>
+        <div class="relative">
+          <button type="button" class="imart-sidebar-icon" aria-label="History" title="Recently viewed" @mouseenter="showSidebarHistoryMenu" @mouseleave="hideSidebarHistoryMenu">
+            <i class="bi bi-clock-history"></i>
+          </button>
+          <div v-if="showSidebarHistory" class="imart-sidebar-flyout imart-sidebar-flyout--wide" @mouseenter="showSidebarHistoryMenu" @mouseleave="hideSidebarHistoryMenu">
+            <div class="imart-sidebar-flyout-header flex justify-between items-center">
+              <span class="font-bold text-gray-900">Recently viewed</span>
+              <Link v-if="isAuthenticated" href="/buyer/history" class="text-sm text-orange-600 hover:text-orange-700">View all</Link>
+            </div>
+            <div v-if="!isAuthenticated" class="p-4 text-center text-gray-500 text-sm">Log in to see your history</div>
+            <div v-else-if="loadingHistory" class="p-4 text-center text-gray-500 text-sm">Loading...</div>
+            <div v-else-if="browsingHistory.length === 0" class="p-4 text-center text-gray-500 text-sm">No recent views</div>
+            <div v-else class="divide-y divide-gray-100 max-h-80 overflow-y-auto">
+              <div v-for="p in browsingHistory.slice(0, 10)" :key="p.id" class="flex items-center gap-3 p-3 hover:bg-gray-50 cursor-pointer" @click="router.visit(`/products/${p.slug}`); showSidebarHistory = false">
+                <img :src="p.image || '/placeholder-product.jpg'" :alt="p.name" class="w-12 h-12 object-cover rounded flex-shrink-0" />
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-medium text-gray-900 truncate">{{ p.name }}</p>
+                  <p class="text-xs text-orange-600 font-semibold">{{ formatCurrency(getMinPrice(p)) }}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="imart-sidebar-icon" aria-label="Orders" title="My orders" @click="openOrdersModal">
+          <i class="bi bi-bag-check"></i>
+        </button>
         <button type="button" class="imart-sidebar-icon" aria-label="Messages" title="Messages">
           <i class="bi bi-chat-dots"></i>
         </button>
-        <button type="button" class="imart-sidebar-icon" aria-label="Help" title="Help">
+        <Link href="/contact" class="imart-sidebar-icon" aria-label="Help" title="Help">
           <i class="bi bi-question-circle"></i>
-        </button>
+        </Link>
         <div class="imart-sidebar-divider"></div>
-        <button type="button" class="imart-sidebar-icon" aria-label="Settings" title="Settings">
-          <i class="bi bi-gear"></i>
-        </button>
+        <Link href="/buyer/jobs" class="imart-sidebar-icon" aria-label="Jobs" title="Jobs">
+          <i class="bi bi-briefcase"></i>
+        </Link>
       </div>
     </aside>
+
+    <!-- Orders Modal -->
+    <Dialog :open="showOrdersModal" @update:open="setOrdersModalOpen">
+      <DialogContent class="max-w-4xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>My Orders</DialogTitle>
+        </DialogHeader>
+        <div v-if="!isAuthenticated" class="p-8 text-center text-gray-500">
+          <i class="bi bi-box-arrow-in-right text-4xl mb-4 text-gray-400"></i>
+          <p class="text-lg font-medium mb-2">Log in to view your orders</p>
+          <div class="flex gap-3 justify-center mt-4">
+            <Link href="/buyer/login" class="px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700">Login</Link>
+            <Link href="/buyer/register" class="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Register</Link>
+          </div>
+        </div>
+        <div v-else-if="loadingOrders" class="p-8 text-center text-gray-500">Loading orders...</div>
+        <div v-else-if="orders.length === 0" class="p-8 text-center text-gray-500">
+          <i class="bi bi-bag-x text-4xl mb-4 text-gray-400"></i>
+          <p class="text-lg font-medium mb-2">No orders yet</p>
+          <p class="text-sm text-gray-500 mb-4">Start shopping to see your orders here</p>
+          <Link href="/products" class="inline-block px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700">Browse products</Link>
+        </div>
+        <div v-else class="space-y-4">
+          <div v-for="order in orders" :key="order.id" class="border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow cursor-pointer" @click="router.visit(`/buyer/orders/${order.id}`)">
+            <div class="flex justify-between items-start mb-3">
+              <div>
+                <p class="font-semibold text-gray-900">Order #{{ order.order_number }}</p>
+                <p class="text-sm text-gray-500">{{ new Date(order.created_at).toLocaleDateString() }}</p>
+              </div>
+              <span :class="['px-3 py-1 rounded-full text-xs font-medium', getOrderStatusColor(order.status)]">{{ String(order.status).replace(/_/g, ' ').toUpperCase() }}</span>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
+              <div><p class="text-gray-500">Vendor</p><p class="font-medium text-gray-900">{{ order.vendor?.store_name || 'N/A' }}</p></div>
+              <div><p class="text-gray-500">Items</p><p class="font-medium text-gray-900">{{ order.items?.length || 0 }} item(s)</p></div>
+              <div><p class="text-gray-500">Total</p><p class="font-bold text-orange-600">{{ formatCurrency(order.total) }}</p></div>
+            </div>
+          </div>
+          <div class="pt-4 border-t border-gray-200 text-center">
+            <Link href="/buyer/orders" class="inline-block px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700" @click="setOrdersModalOpen(false)">View all orders</Link>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
 
     <!-- Top black strip -->
     <div class="imart-topbar hidden md:block">
@@ -844,12 +1063,11 @@ watch(() => selectedImageIndex.value, (newIndex) => {
               <img :src="logoSrc" alt="iMart Logo" class="imart-logo-img" />
             </Link>
             <nav class="hidden lg:flex items-center gap-6 text-[15px]">
-              <Link href="/buyer/jobs" class="imart-navlink">Jobs</Link>
-              <Link href="/vendor/register" class="imart-navlink">Become a seller</Link>
-              <Link href="/logistics/register" class="imart-navlink">Hire Logistics Agent</Link>
               <div class="relative">
-                <button type="button" class="imart-navpill" @mouseenter="openMenu('categories')" @click.stop="showCategoriesMenu = !showCategoriesMenu">
-                  Categories <i class="bi bi-chevron-down ml-1 text-xs"></i>
+                <button type="button" class="imart-navpill imart-navpill--cat inline-flex items-center gap-2" @mouseenter="openMenu('categories')" @click.stop="showCategoriesMenu = !showCategoriesMenu">
+                  <i class="bi bi-grid-3x3-gap text-base"></i>
+                  <span>Categories</span>
+                  <i class="bi bi-chevron-down text-xs"></i>
                 </button>
                 <div class="relative" @mouseenter="openMenu('categories')" @mouseleave="scheduleCloseMenu('categories')">
                   <div v-if="showCategoriesMenu" class="imart-menu imart-megamenu">
@@ -864,6 +1082,8 @@ watch(() => selectedImageIndex.value, (newIndex) => {
                   </div>
                 </div>
               </div>
+              <Link href="/buyer/jobs" class="imart-navlink">Jobs</Link>
+              <Link href="/vendor/register" class="imart-navlink">Become a seller</Link>
             </nav>
           </div>
               
@@ -935,7 +1155,7 @@ watch(() => selectedImageIndex.value, (newIndex) => {
                     <div class="px-4 py-2 bg-orange-50 dark:bg-orange-900/20 border-b border-black/5">
                       <p class="text-xs font-semibold text-orange-700 dark:text-orange-300 mb-2">Shop as Buyer</p>
                     </div>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-cart3 mr-2 text-orange-600"></i> My Cart
                     </Link>
                     <Link href="/buyer/orders" class="imart-menu-link">
@@ -979,7 +1199,7 @@ watch(() => selectedImageIndex.value, (newIndex) => {
                     <div class="px-4 py-2 bg-orange-50 dark:bg-orange-900/20 border-b border-black/5">
                       <p class="text-xs font-semibold text-orange-700 dark:text-orange-300 mb-2">Shop as Buyer</p>
                     </div>
-                    <Link href="/buyer/cart" class="imart-menu-link">
+                    <Link :href="cartUrl" class="imart-menu-link">
                       <i class="bi bi-cart3 mr-2 text-orange-600"></i> My Cart
                     </Link>
                     <Link href="/buyer/orders" class="imart-menu-link">
@@ -1000,7 +1220,7 @@ watch(() => selectedImageIndex.value, (newIndex) => {
               </span>
               <span class="imart-iconlbl">Wishlist</span>
             </Link>
-            <Link href="/buyer/cart" class="imart-iconbtn relative">
+            <Link :href="cartUrl" class="imart-iconbtn relative">
               <i class="bi bi-cart3"></i>
               <span v-if="cartCount > 0" class="imart-badge imart-badge--cart">{{ cartCount }}</span>
             </Link>
@@ -1056,7 +1276,7 @@ watch(() => selectedImageIndex.value, (newIndex) => {
           <div class="lg:col-span-5 order-1 lg:order-2 relative">
             <div 
               ref="sliderContainer"
-              class="relative rounded-2xl overflow-hidden shadow-xl aspect-square bg-white cursor-grab active:cursor-grabbing"
+              class="relative rounded-3xl overflow-hidden shadow-2xl aspect-square bg-white cursor-grab active:cursor-grabbing ring-1 ring-gray-200/60"
               @touchstart.prevent="handleSlideStart"
               @touchmove.prevent="handleSlideMove"
               @touchend.prevent="handleSlideEnd"
@@ -1134,70 +1354,78 @@ watch(() => selectedImageIndex.value, (newIndex) => {
           <!-- Right: Product Info -->
           <div class="lg:col-span-6 order-3">
             <!-- Product Title -->
-            <h1 class="text-xl sm:text-2xl lg:text-3xl font-extrabold text-gray-900 mb-4 leading-tight tracking-tight" style="font-family: 'Inter', 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+            <h1 class="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-gray-900 mb-3 leading-tight tracking-tight" style="font-family: 'Inter', 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
               {{ product.name }}
             </h1>
+            <div v-if="product.is_sponsored" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-indigo-100 text-indigo-700 text-sm font-semibold mb-4 shadow-sm">
+              <i class="bi bi-megaphone-fill"></i>
+              <span>SPONSORED</span>
+            </div>
 
-            <!-- Rating & Reviews -->
-            <div class="mb-4">
-              <div class="relative inline-block">
-                <div class="relative flex items-center gap-3 bg-gradient-to-br from-yellow-50 via-orange-50 to-yellow-50 px-4 py-2.5 rounded-xl border border-yellow-200/50 backdrop-blur-sm">
-                  <!-- Rating Number -->
-                  <div class="flex flex-col items-center">
-                    <div class="text-lg font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-600 via-orange-600 to-yellow-600 leading-none" style="font-family: 'Inter', 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
-                      {{ props.totalReviews > 0 ? props.averageRating.toFixed(1) : '5.0' }}
+            <!-- Unified Ratings: Product + Vendor -->
+            <div class="mb-6 flex flex-col sm:flex-row gap-4">
+              <!-- Product Rating Card -->
+              <div class="flex-1 group relative overflow-hidden rounded-2xl bg-gradient-to-br from-amber-50 via-orange-50 to-yellow-50 p-5 border border-amber-200/60 shadow-sm hover:shadow-lg transition-all duration-300">
+                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-white/30 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700"></div>
+                <div class="relative flex items-center gap-4">
+                  <div class="flex-shrink-0 w-16 h-16 rounded-2xl bg-white/80 flex items-center justify-center shadow-inner border border-amber-200/50">
+                    <span class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-600 to-orange-600">{{ props.totalReviews > 0 ? props.averageRating.toFixed(1) : '—' }}</span>
+                  </div>
+                  <div class="flex-1 min-w-0">
+                    <p class="text-xs font-bold uppercase tracking-wider text-amber-700/80 mb-1">Product Rating</p>
+                    <div class="flex items-center gap-1.5 mb-1">
+                      <i v-for="i in 5" :key="`pr-${i}`" :class="['bi text-lg', i <= (props.totalReviews > 0 ? Math.round(props.averageRating) : 0) ? 'bi-star-fill text-amber-500' : 'bi-star text-amber-200']"></i>
                     </div>
-                    <div class="text-[10px] font-bold text-gray-500 mt-0.5">/ 5.0</div>
-                  </div>
-                  
-                  <!-- Stars -->
-                  <div class="flex items-center gap-0.5">
-                    <template v-if="props.totalReviews > 0">
-                      <i v-for="i in renderStars(props.averageRating).full" :key="`full-${i}`" class="bi bi-star-fill text-lg bg-gradient-to-b from-yellow-400 to-orange-500 bg-clip-text text-transparent"></i>
-                      <i v-for="i in renderStars(props.averageRating).empty" :key="`empty-${i}`" class="bi bi-star text-lg text-gray-300"></i>
-                    </template>
-                    <template v-else>
-                      <i v-for="i in 5" :key="`default-${i}`" class="bi bi-star-fill text-lg bg-gradient-to-b from-yellow-400 to-orange-500 bg-clip-text text-transparent"></i>
-                    </template>
-                  </div>
-                  
-                  <!-- Review Count -->
-                  <div class="flex flex-col items-start border-l border-yellow-200/50 pl-3">
-                    <span v-if="props.totalReviews > 0" class="text-xs font-bold text-gray-700">{{ props.totalReviews }} {{ props.totalReviews === 1 ? 'Review' : 'Reviews' }}</span>
-                    <span v-else class="text-xs font-bold text-gray-500">New Product</span>
+                    <p class="text-sm font-semibold text-gray-700">{{ props.totalReviews }} {{ props.totalReviews === 1 ? 'review' : 'reviews' }}</p>
                     <Link 
                       v-if="props.totalReviews > 0"
                       href="#reviews" 
                       @click="activeTab = 'reviews'; setTimeout(() => { document.getElementById('reviews')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, 100)"
-                      class="text-[10px] text-[#F68B1E] hover:text-orange-600 font-semibold mt-0.5 transition-colors flex items-center gap-0.5"
+                      class="inline-flex items-center gap-1 text-xs font-bold text-amber-600 hover:text-amber-700 mt-1 transition-colors"
                     >
-                      View all <i class="bi bi-arrow-right text-[10px]"></i>
+                      View reviews <i class="bi bi-arrow-right text-[10px]"></i>
+                    </Link>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Vendor/Store Rating Card -->
+              <div v-if="product.vendor?.store_name" class="flex-1 group relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-50 via-violet-50 to-blue-50 p-5 border border-indigo-200/60 shadow-sm hover:shadow-lg transition-all duration-300">
+                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-white/30 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700 delay-100"></div>
+                <div class="relative flex items-center gap-4">
+                  <div class="flex-shrink-0 w-16 h-16 rounded-2xl bg-white/80 flex items-center justify-center shadow-inner border border-indigo-200/50">
+                    <span class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 to-violet-600">{{ vendorTotalRatings > 0 ? vendorAverageRating.toFixed(1) : '—' }}</span>
+                  </div>
+                  <div class="flex-1 min-w-0">
+                    <p class="text-xs font-bold uppercase tracking-wider text-indigo-700/80 mb-1">Store Rating</p>
+                    <div class="flex items-center gap-1.5 mb-1">
+                      <i v-for="i in 5" :key="`vr-${i}`" :class="['bi text-lg', i <= (vendorTotalRatings > 0 ? Math.round(vendorAverageRating) : 0) ? 'bi-star-fill text-indigo-500' : 'bi-star text-indigo-200']"></i>
+                    </div>
+                    <p class="text-sm font-semibold text-gray-700 truncate">{{ product.vendor.store_name }}</p>
+                    <p class="text-xs text-gray-600">{{ vendorTotalRatings }} {{ vendorTotalRatings === 1 ? 'rating' : 'ratings' }}</p>
+                    <Link 
+                      v-if="product.vendor?.store_slug"
+                      :href="`/store/${product.vendor.store_slug}`"
+                      class="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-700 mt-1 transition-colors"
+                    >
+                      Visit store <i class="bi bi-box-arrow-up-right text-[10px]"></i>
                     </Link>
                   </div>
                 </div>
               </div>
             </div>
 
-            <!-- Vendor Info -->
-            <div v-if="product.vendor?.store_name" class="mb-4">
-              <div class="flex items-center gap-2 text-sm text-gray-600">
-                <span>Sold by</span>
-                <Link v-if="product.vendor?.store_slug" :href="`/store/${product.vendor.store_slug}`" class="text-[#F68B1E] hover:underline font-semibold transition-colors">
-                  {{ product.vendor.store_name }}
-                </Link>
-                <span v-else class="text-[#F68B1E] font-semibold">{{ product.vendor.store_name }}</span>
-              </div>
-            </div>
-
             <!-- Pricing -->
-            <div class="mb-6 pb-6 border-b border-gray-200">
-              <div class="flex items-baseline gap-4 mb-4 flex-wrap">
-                <div class="flex flex-col">
-                  <div class="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-red-600 via-red-500 to-orange-600 tracking-tight" style="font-family: 'Inter', 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
-                    {{ formatCurrency(currentPrice) }}
-                  </div>
-                  <div v-if="originalPrice > currentPrice" class="text-lg sm:text-xl text-gray-400 line-through mt-1 font-semibold">
-                    {{ formatCurrency(originalPrice) }}
+            <div class="mb-6 pb-6 border-b border-gray-200/80">
+              <div class="inline-block p-4 rounded-2xl bg-gradient-to-br from-gray-50 to-amber-50/50 border border-amber-100">
+                <div class="flex items-baseline gap-4 flex-wrap">
+                  <div class="flex flex-col">
+                    <div class="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-red-600 via-orange-500 to-amber-600 tracking-tight drop-shadow-sm" style="font-family: 'Inter', 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
+                      {{ formatCurrency(currentPrice) }}
+                    </div>
+                    <div v-if="originalPrice > currentPrice" class="text-lg sm:text-xl text-gray-400 line-through mt-1 font-semibold">
+                      {{ formatCurrency(originalPrice) }}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1414,31 +1642,32 @@ watch(() => selectedImageIndex.value, (newIndex) => {
           </div>
 
           <!-- Product Details Tabs (Below main content) -->
-          <div class="lg:col-span-12 order-4 mt-8">
-          <div class="bg-white rounded-lg shadow-sm p-6">
-            <div class="flex border-b border-gray-200 mb-6 overflow-x-auto">
+          <div class="lg:col-span-12 order-4 mt-10">
+          <div class="bg-white/80 backdrop-blur-sm rounded-3xl shadow-xl border border-gray-200/60 overflow-hidden">
+            <div class="flex gap-1 p-2 bg-gray-100/80 border-b border-gray-200/60 overflow-x-auto">
               <button
                 @click="activeTab = 'description'"
-                :class="['px-6 py-3 font-semibold text-sm transition-colors border-b-2 whitespace-nowrap', activeTab === 'description' ? 'border-[#F68B1E] text-[#F68B1E]' : 'border-transparent text-gray-600 hover:text-gray-900']"
+                :class="['px-6 py-3.5 rounded-xl font-bold text-sm transition-all duration-200 whitespace-nowrap', activeTab === 'description' ? 'bg-white text-[#F68B1E] shadow-md' : 'text-gray-600 hover:text-gray-900 hover:bg-white/50']"
               >
-                Description
+                <i class="bi bi-file-text mr-2"></i>Description
               </button>
               <button
                 @click="activeTab = 'specifications'"
-                :class="['px-6 py-3 font-semibold text-sm transition-colors border-b-2 whitespace-nowrap', activeTab === 'specifications' ? 'border-[#F68B1E] text-[#F68B1E]' : 'border-transparent text-gray-600 hover:text-gray-900']"
+                :class="['px-6 py-3.5 rounded-xl font-bold text-sm transition-all duration-200 whitespace-nowrap', activeTab === 'specifications' ? 'bg-white text-[#F68B1E] shadow-md' : 'text-gray-600 hover:text-gray-900 hover:bg-white/50']"
               >
-                Specifications
+                <i class="bi bi-list-check mr-2"></i>Specifications
               </button>
               <button
                 @click="activeTab = 'reviews'"
-                :class="['px-6 py-3 font-semibold text-sm transition-colors border-b-2 whitespace-nowrap', activeTab === 'reviews' ? 'border-[#F68B1E] text-[#F68B1E]' : 'border-transparent text-gray-600 hover:text-gray-900']"
+                :class="['px-6 py-3.5 rounded-xl font-bold text-sm transition-all duration-200 whitespace-nowrap flex items-center gap-2', activeTab === 'reviews' ? 'bg-white text-[#F68B1E] shadow-md' : 'text-gray-600 hover:text-gray-900 hover:bg-white/50']"
               >
-                Reviews ({{ props.totalReviews }})
+                <i class="bi bi-star-fill"></i>Reviews ({{ props.totalReviews }})
+                <span v-if="vendorTotalRatings > 0" class="text-[10px] font-normal text-gray-500">+ Store</span>
               </button>
             </div>
 
             <!-- Tab Content -->
-            <div class="tab-content">
+            <div class="tab-content p-6 sm:p-8">
               <!-- Description -->
               <div v-if="activeTab === 'description'" class="prose prose-lg max-w-none">
                 <div 
@@ -1481,54 +1710,77 @@ watch(() => selectedImageIndex.value, (newIndex) => {
 
               <!-- Reviews -->
               <div v-if="activeTab === 'reviews'" id="reviews">
-                <!-- Rating Summary -->
-                <div class="mb-8 grid grid-cols-1 md:grid-cols-2 gap-8">
-                  <div class="relative text-center bg-gradient-to-br from-yellow-50 via-orange-50 to-yellow-50 p-6 rounded-2xl border border-yellow-200/50 overflow-hidden">
-                    <div class="relative z-10">
-                      <div class="flex items-baseline justify-center gap-1.5 mb-2">
-                        <div class="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-600 via-orange-600 to-yellow-600 leading-none" style="font-family: 'Inter', 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
-                          {{ props.totalReviews > 0 ? props.averageRating.toFixed(1) : '5.0' }}
-                        </div>
-                        <div class="text-lg font-bold text-gray-500">/ 5</div>
+                <!-- Ratings Overview: Store + Product side by side -->
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
+                  <!-- Store Rating Card -->
+                  <div v-if="product.vendor?.store_name" class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-500 via-violet-500 to-purple-600 p-6 text-white shadow-xl">
+                    <div class="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -translate-y-1/2 translate-x-1/2"></div>
+                    <div class="relative">
+                      <div class="flex items-center gap-2 mb-2">
+                        <i class="bi bi-shop-window text-2xl"></i>
+                        <h3 class="text-lg font-bold">Store Rating</h3>
                       </div>
-                      
-                      <div class="flex items-center justify-center gap-1 mb-3">
-                        <template v-if="props.totalReviews > 0">
-                          <i v-for="i in renderStars(props.averageRating).full" :key="`f-${i}`" class="bi bi-star-fill text-2xl bg-gradient-to-b from-yellow-400 to-orange-500 bg-clip-text text-transparent"></i>
-                          <i v-for="i in renderStars(props.averageRating).empty" :key="`e-${i}`" class="bi bi-star text-2xl text-gray-300"></i>
-                        </template>
-                        <template v-else>
-                          <i v-for="i in 5" :key="`default-${i}`" class="bi bi-star-fill text-2xl bg-gradient-to-b from-yellow-400 to-orange-500 bg-clip-text text-transparent"></i>
-                        </template>
+                      <p class="text-white/90 text-sm mb-3">{{ product.vendor.store_name }}</p>
+                      <div class="flex items-baseline gap-2 mb-2">
+                        <span class="text-4xl font-black">{{ vendorTotalRatings > 0 ? vendorAverageRating.toFixed(1) : '—' }}</span>
+                        <span class="text-white/70">/ 5</span>
                       </div>
-                      
-                      <div class="inline-flex items-center gap-2 bg-white/80 px-3 py-1.5 rounded-full border border-yellow-200/50">
-                        <i class="bi bi-chat-quote-fill text-yellow-600 text-sm"></i>
-                        <span class="text-xs font-bold" :class="props.totalReviews > 0 ? 'text-gray-800' : 'text-gray-500'">
-                          {{ props.totalReviews > 0 ? `${props.totalReviews} ${props.totalReviews === 1 ? 'Review' : 'Reviews'}` : 'New Product' }}
-                        </span>
+                      <div class="flex items-center gap-1 mb-2">
+                        <i v-for="i in 5" :key="`vs-${i}`" :class="['bi', i <= (vendorTotalRatings > 0 ? Math.round(vendorAverageRating) : 0) ? 'bi-star-fill text-amber-300' : 'bi-star text-white/40']"></i>
                       </div>
+                      <p class="text-sm text-white/80">{{ vendorTotalRatings }} {{ vendorTotalRatings === 1 ? 'customer rating' : 'customer ratings' }}</p>
                     </div>
                   </div>
 
-                  <div class="space-y-3">
-                    <div v-for="rating in [5, 4, 3, 2, 1]" :key="rating" class="flex items-center gap-3">
-                      <span class="text-sm font-semibold text-gray-700 w-12 flex items-center gap-1">
-                        {{ rating }} <i class="bi bi-star-fill text-yellow-500 text-xs"></i>
-                      </span>
-                      <div class="flex-1 h-3 bg-gray-200 rounded-full overflow-hidden shadow-inner">
-                        <div class="h-full bg-gradient-to-r from-yellow-400 to-orange-400 rounded-full transition-all duration-500" :style="{ width: `${getRatingPercentage(rating)}%` }"></div>
+                  <!-- Product Rating Summary -->
+                  <div class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 p-6 text-white shadow-xl">
+                    <div class="absolute bottom-0 left-0 w-32 h-32 bg-white/10 rounded-full translate-y-1/2 -translate-x-1/2"></div>
+                    <div class="relative">
+                      <div class="flex items-center gap-2 mb-2">
+                        <i class="bi bi-box-seam text-2xl"></i>
+                        <h3 class="text-lg font-bold">Product Rating</h3>
                       </div>
-                      <span class="text-sm font-semibold text-gray-600 w-12 text-right">{{ ratingDistribution[rating] }}</span>
+                      <p class="text-white/90 text-sm mb-3">Customer reviews for this product</p>
+                      <div class="flex items-baseline gap-2 mb-2">
+                        <span class="text-4xl font-black">{{ props.totalReviews > 0 ? props.averageRating.toFixed(1) : '—' }}</span>
+                        <span class="text-white/70">/ 5</span>
+                      </div>
+                      <div class="flex items-center gap-1 mb-2">
+                        <i v-for="i in 5" :key="`ps-${i}`" :class="['bi', i <= (props.totalReviews > 0 ? Math.round(props.averageRating) : 0) ? 'bi-star-fill text-amber-200' : 'bi-star text-white/40']"></i>
+                      </div>
+                      <p class="text-sm text-white/80">{{ props.totalReviews }} {{ props.totalReviews === 1 ? 'review' : 'reviews' }}</p>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Product Rating Distribution (bar chart) -->
+                <div v-if="props.totalReviews > 0" class="mb-10 p-6 rounded-2xl bg-gray-50/80 border border-gray-200/60">
+                  <h3 class="text-lg font-bold text-gray-900 mb-4 flex items-center gap-2">
+                    <i class="bi bi-bar-chart-fill text-amber-500"></i>
+                    Rating Breakdown
+                  </h3>
+                  <div class="space-y-4">
+                    <div v-for="rating in [5, 4, 3, 2, 1]" :key="rating" class="flex items-center gap-4">
+                      <span class="text-sm font-bold text-gray-700 w-16 flex items-center gap-1">
+                        {{ rating }} <i class="bi bi-star-fill text-amber-500 text-xs"></i>
+                      </span>
+                      <div class="flex-1 h-4 bg-gray-200 rounded-full overflow-hidden">
+                        <div class="h-full bg-gradient-to-r from-amber-400 to-orange-500 rounded-full transition-all duration-700" :style="{ width: `${getRatingPercentage(rating)}%` }"></div>
+                      </div>
+                      <span class="text-sm font-bold text-gray-600 w-12 text-right">{{ ratingDistribution[rating] ?? 0 }}</span>
                     </div>
                   </div>
                 </div>
 
                 <!-- Reviews List -->
-                <div v-if="props.reviews.data && props.reviews.data.length > 0" class="space-y-6">
-                  <div v-for="review in props.reviews.data" :key="review.id" class="bg-gray-50 rounded-xl p-5 border border-gray-200 hover:shadow-md transition-shadow">
+                <h3 class="text-lg font-bold text-gray-900 mb-4 flex items-center gap-2">
+                  <i class="bi bi-chat-quote-fill text-amber-500"></i>
+                  Customer Reviews
+                </h3>
+                <div v-if="reviewsList.length > 0" class="space-y-6">
+                  <div v-for="review in reviewsList" :key="review.id" class="group bg-white rounded-2xl p-6 border border-gray-200/80 hover:border-amber-200 hover:shadow-lg transition-all duration-300">
                     <div class="flex items-start gap-4">
-                      <div class="w-14 h-14 rounded-full bg-gradient-to-br from-[#F68B1E] to-orange-600 text-white flex items-center justify-center font-black text-lg shadow-lg flex-shrink-0">
+                      <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-white flex items-center justify-center font-black text-xl shadow-md flex-shrink-0 group-hover:scale-105 transition-transform">
                         {{ (review.buyer?.name || 'A').charAt(0).toUpperCase() }}
                       </div>
                       <div class="flex-1 min-w-0">
@@ -1566,18 +1818,19 @@ watch(() => selectedImageIndex.value, (newIndex) => {
                   </div>
                   
                   <!-- Pagination -->
-                  <div v-if="props.reviews.links && props.reviews.links.length > 3" class="mt-8 flex justify-center">
+                  <div v-if="props.reviews?.links && props.reviews.links.length > 3" class="mt-8 flex justify-center">
                     <div class="flex gap-2 flex-wrap justify-center">
                       <Link
                         v-for="link in props.reviews.links"
                         :key="link.label"
                         :href="link.url || '#'"
+                        @click="(e) => { if (!link.url) e.preventDefault() }"
                         :class="[
-                          'px-4 py-2 rounded-xl border-2 font-bold transition-all shadow-md hover:shadow-lg',
+                          'px-4 py-2 rounded-xl border-2 font-bold transition-all shadow-md',
+                          link.url ? 'hover:shadow-lg cursor-pointer' : 'opacity-50 cursor-not-allowed pointer-events-none',
                           link.active
                             ? 'bg-gradient-to-r from-[#F68B1E] to-orange-600 text-white border-[#F68B1E]'
-                            : 'bg-white text-gray-700 border-gray-300 hover:border-[#F68B1E] hover:text-[#F68B1E]',
-                          !link.url && 'opacity-50 cursor-not-allowed hover:border-gray-300 hover:text-gray-700'
+                            : 'bg-white text-gray-700 border-gray-300 hover:border-[#F68B1E] hover:text-[#F68B1E]'
                         ]"
                         v-html="link.label"
                       />
@@ -1586,10 +1839,12 @@ watch(() => selectedImageIndex.value, (newIndex) => {
                 </div>
 
                 <!-- No Reviews -->
-                <div v-else class="text-center py-16 bg-gray-50 rounded-2xl border-2 border-dashed border-gray-300">
-                  <i class="bi bi-chat-quote text-6xl text-gray-300 mb-4"></i>
+                <div v-else class="text-center py-20 rounded-2xl bg-gradient-to-br from-gray-50 to-amber-50/30 border-2 border-dashed border-amber-200/60">
+                  <div class="inline-flex items-center justify-center w-20 h-20 rounded-full bg-amber-100/80 mb-4">
+                    <i class="bi bi-chat-quote text-4xl text-amber-500"></i>
+                  </div>
                   <h4 class="text-2xl font-bold text-gray-900 mb-2" style="font-family: 'Inter', 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">No Reviews Yet</h4>
-                  <p class="text-gray-600 font-medium">Be the first to review this product!</p>
+                  <p class="text-gray-600 font-medium max-w-md mx-auto">Be the first to share your experience with this product!</p>
                 </div>
               </div>
             </div>
@@ -1625,13 +1880,16 @@ watch(() => selectedImageIndex.value, (newIndex) => {
           </Link>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          <Link v-for="p in relatedProducts" :key="p.id" :href="`/products/${p.slug || p.id}`" class="bg-white rounded-lg shadow-md hover:shadow-xl transition-all overflow-hidden border border-gray-200">
-            <div class="aspect-square overflow-hidden bg-gray-100">
-              <img :src="getThumbnailImageUrl(p.images?.[0])" :alt="p.name" class="w-full h-full object-cover" />
+          <Link v-for="p in relatedProducts" :key="p.id" :href="p.sponsored_id ? `/go/sponsored/${p.sponsored_id}` : `/products/${p.slug || p.id}`" class="bg-white rounded-lg shadow-md hover:shadow-xl transition-all overflow-hidden border border-gray-200 group relative">
+            <div class="aspect-square overflow-hidden bg-gray-100 relative">
+              <img :src="p.image || getThumbnailImageUrl(p.images?.[0])" :alt="p.name" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+              <div v-if="p.is_sponsored" class="absolute top-2 left-2 z-10 bg-indigo-600 text-white px-2 py-0.5 rounded text-xs font-medium flex items-center gap-1">
+                <i class="bi bi-megaphone-fill text-[10px]"></i> Sponsored
+              </div>
             </div>
             <div class="p-3">
               <div class="font-medium text-sm text-gray-900 line-clamp-2 mb-2">{{ p.name }}</div>
-              <div class="text-lg font-bold text-[#F68B1E]">{{ formatCurrency(p.sale_price || p.price) }}</div>
+              <div class="text-lg font-bold text-[#F68B1E]">{{ formatCurrency(p.price_min ?? p.sale_price ?? p.price) }}</div>
             </div>
           </Link>
         </div>
@@ -1710,7 +1968,7 @@ watch(() => selectedImageIndex.value, (newIndex) => {
         <i class="bi bi-person"></i>
         <span>Account</span>
       </Link>
-      <Link href="/buyer/cart" class="imart-bottomnav-item">
+      <Link :href="cartUrl" class="imart-bottomnav-item">
         <i class="bi bi-cart3"></i>
         <span>Cart</span>
         <span v-if="cartCount > 0" class="imart-bottomnav-badge">{{ cartCount }}</span>
@@ -1736,10 +1994,14 @@ watch(() => selectedImageIndex.value, (newIndex) => {
 .imart-sidebar-icon{ width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: rgba(255,255,255,.80); border: 1px solid rgba(0,0,0,.06); color: #374151; font-size: 20px; transition: all 180ms ease; box-shadow: 0 4px 12px rgba(0,0,0,.06); }
 .imart-sidebar-icon:hover{ background: linear-gradient(135deg, rgba(249,115,22,0.12), rgba(239,68,68,0.10)); border-color: rgba(249,115,22,.25); color: #f97316; transform: translateX(4px) scale(1.05); box-shadow: 0 8px 20px rgba(249,115,22,.25); }
 .imart-sidebar-divider{ width: 32px; height: 1px; background: linear-gradient(90deg, rgba(249,115,22,.15), rgba(239,68,68,.15)); margin: 4px 0; }
+.imart-sidebar-badge{ position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9999px; background: linear-gradient(135deg, #f97316, #ef4444); color: #fff; font-size: 11px; font-weight: 800; display: flex; align-items: center; justify-content: center; border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+.imart-sidebar-flyout{ position: absolute; left: calc(100% + 8px); top: 0; width: 320px; max-width: min(320px, calc(100vw - 100px)); background: #fff; border-radius: 12px; box-shadow: 0 18px 40px rgba(0,0,0,.18); border: 1px solid rgba(0,0,0,.08); z-index: 200; overflow: hidden; }
+.imart-sidebar-flyout--wide{ width: 280px; max-width: min(280px, calc(100vw - 100px)); }
+.imart-sidebar-flyout-header{ display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid rgba(0,0,0,.08); background: rgba(255,255,255,.95); }
 @media (min-width: 1024px){ .imart-sidebar{ display: flex; } .imart-container{ margin-left: 70px; } }
 
-.imart-topbar{ background: #0b0b0b; color: #fff; font-size: 14px; }
-.imart-topbar-inner{ display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; padding: 10px 0; align-items: center; }
+.imart-topbar{ background: #0b0b0b; color: #fff; font-size: 13px; }
+.imart-topbar-inner{ display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; padding: 6px 0; align-items: center; }
 .imart-topbar-left,.imart-topbar-center,.imart-topbar-right{ display:flex; align-items:center; gap:12px; }
 .imart-topbar-center{ justify-content:center; }
 .imart-topbar-right{ justify-content:flex-end; }
@@ -1751,25 +2013,25 @@ watch(() => selectedImageIndex.value, (newIndex) => {
 .imart-topbar-social:hover{ background: rgba(255,255,255,.18); color: #f97316; transform: translateY(-2px); }
 
 .imart-header{ position: sticky; top: 0; z-index: 50; background: linear-gradient(90deg, #ffb07a 0%, #ff7a62 38%, #ff6a5f 62%, #ff5c57 100%); border-bottom: 1px solid rgba(0,0,0,.08); }
-.imart-header-inner{ gap: 20px; align-items: center; padding: 14px 0; }
+.imart-header-inner{ gap: 14px; align-items: center; padding: 8px 0; }
 @media (min-width: 768px){ .imart-header-inner{ display: grid; grid-template-columns: auto 1fr auto; } }
 .imart-header-mobile{ display: none; }
 .imart-header-mobile-top{ display: none; }
 .imart-header-mobile-searchrow{ display: none; }
 .imart-search--mobile{ width: 100%; }
 @media (max-width: 767px){
-  .imart-header-mobile{ display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 0; }
+  .imart-header-mobile{ display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 0; }
   .imart-header-mobile-top{ display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .imart-header-mobile-searchrow{ display: flex; justify-content: center; }
   .imart-search--mobile{ width: calc(100vw - 28px); max-width: none; }
 }
-.imart-header.imart-mobile-collapsed .imart-header-mobile{ gap: 0; padding: 10px 0; }
+.imart-header.imart-mobile-collapsed .imart-header-mobile{ gap: 0; padding: 6px 0; }
 .imart-header.imart-mobile-collapsed .imart-header-mobile-top{ display: none; }
 .imart-logo{ display: inline-flex; align-items: center; gap: 10px; }
-.imart-logo-img{ height: 46px; width: auto; object-fit: contain; }
-.imart-logo-img--mobile{ height: 38px; }
-.imart-mobile-toggle{ width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; background: rgba(255,255,255,.72); border: 1px solid rgba(0,0,0,.10); font-size: 20px; }
-.imart-mobile-catbtn{ height: 42px; padding: 0 12px; border-radius: 12px; display: inline-flex; align-items: center; background: rgba(255,255,255,.55); border: 1px solid rgba(0,0,0,.08); font-weight: 700; color: rgba(17, 24, 39, .75); white-space: nowrap; }
+.imart-logo-img{ height: 40px; width: auto; object-fit: contain; }
+.imart-logo-img--mobile{ height: 34px; }
+.imart-mobile-toggle{ width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: rgba(255,255,255,.72); border: 1px solid rgba(0,0,0,.10); font-size: 20px; }
+.imart-mobile-catbtn{ height: 38px; padding: 0 10px; border-radius: 12px; display: inline-flex; align-items: center; background: rgba(255,255,255,.55); border: 1px solid rgba(0,0,0,.08); font-weight: 700; color: rgba(17, 24, 39, .75); white-space: nowrap; }
 .imart-mobile-catmenu{ position: absolute; top: calc(100% + 10px); right: 0; width: min(360px, calc(100vw - 28px)); max-height: 60vh; overflow: auto; background: rgba(255,255,255,.94); border: 1px solid rgba(0,0,0,.08); border-radius: 14px; box-shadow: 0 22px 56px rgba(0,0,0,.18); padding: 8px; z-index: 60; }
 .imart-mobile-catitem{ display: flex; align-items: center; gap: 10px; padding: 10px 10px; border-radius: 12px; font-weight: 600; font-size: 14px; color: #374151; }
 .imart-mobile-catitem:hover{ background: #fff3ee; color: #f97316; }

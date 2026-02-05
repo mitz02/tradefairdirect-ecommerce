@@ -28,31 +28,13 @@ Vendors can select from multiple pre-built themes to customize their storefront 
 - Quick action buttons (view, cart, wishlist)
 - Perfect for grocery, organic food, and lifestyle stores
 
-### 3. Classic Grid (classic_grid)
-**Value:** `classic_grid`
-**Best For:** Traditional e-commerce stores
-**Features:**
-- Traditional grid layout
-- Uniform product cards
-- Clean and simple design
-- Easy to navigate
-
-### 4. Featured Hero (featured_hero)
+### 3. Featured Hero (featured_hero)
 **Value:** `featured_hero`
 **Best For:** Stores with featured/hero products
 **Features:**
 - Large hero banner section
 - Highlight specific products
 - Bold and dynamic layout
-
-### 5. Masonry Magazine (masonry_magazine)
-**Value:** `masonry_magazine`
-**Best For:** Fashion, art, creative products
-**Features:**
-- Pinterest-style masonry layout
-- Variable height cards
-- Modern and artistic design
-- Great for visual products
 
 ## How to Select a Theme
 
@@ -78,7 +60,8 @@ All themes support:
 - **Component Path**: `resources/js/components/storefront/`
 - **Theme Files**: 
   - `EcoFreshTheme.vue` - Eco Fresh theme
-  - More themes can be added as needed
+  - `ModernCleanTheme.vue` - Modern Clean theme
+  - `FeaturedHeroTheme.vue` - Featured Hero theme
 
 ### Adding New Themes
 1. Create a new Vue component in `resources/js/components/storefront/`

@@ -21,13 +21,20 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { router } from '@inertiajs/vue3'
+import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { router, usePage } from '@inertiajs/vue3'
 import PageLoader from './ui/PageLoader.vue'
-import { Toaster } from 'vue-sonner'
+import { Toaster, toast } from 'vue-sonner'
 import CookieConsentBanner from './CookieConsentBanner.vue'
 
 const isLoading = ref(false)
+const page = usePage()
+
+watch(() => page.props?.flash?.error, (error) => {
+  if (error) {
+    toast.error(error)
+  }
+}, { immediate: true })
 
 const handleStart = () => {
   isLoading.value = true

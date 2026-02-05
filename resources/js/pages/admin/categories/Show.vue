@@ -6,12 +6,16 @@ import CardHeader from "@/components/ui/card-header.vue"
 import CardTitle from "@/components/ui/card-title.vue"
 import Button from "@/components/ui/button.vue"
 import { router } from '@inertiajs/vue3'
-import { Tag, ArrowLeft, Edit, Trash2 } from 'lucide-vue-next'
+import { Tag, ArrowLeft, Edit, Trash2, Plus } from 'lucide-vue-next'
 
 const props = defineProps({
   category: {
     type: Object,
     required: true
+  },
+  productsInCategory: {
+    type: Array,
+    default: () => []
   }
 })
 
@@ -24,6 +28,13 @@ const deleteCategory = () => {
       }
     })
   }
+}
+
+const removeProduct = (productId) => {
+  if (!confirm('Remove this product from the category?')) return
+  router.delete(`/admin/categories/${props.category.id}/products/${productId}`, {
+    preserveScroll: true
+  })
 }
 </script>
 
@@ -150,15 +161,53 @@ const deleteCategory = () => {
         </CardContent>
       </Card>
 
-      <Card v-if="category.products && category.products.length > 0" class="mt-6">
-        <CardHeader>
-          <CardTitle>Products ({{ category.products.length }})</CardTitle>
+      <Card class="mt-6">
+        <CardHeader class="flex flex-row items-center justify-between">
+          <CardTitle>Products in this category ({{ productsInCategory.length }})</CardTitle>
+          <Button
+            size="sm"
+            @click="router.visit(`/admin/categories/${category.id}/products/add`)"
+          >
+            <Plus class="h-4 w-4 mr-2" />
+            Add products
+          </Button>
         </CardHeader>
         <CardContent>
-          <p class="text-gray-600 dark:text-gray-400">
-            This category has {{ category.products.length }} associated products.
-            You cannot delete this category until all products are removed or reassigned.
+          <p class="text-gray-600 dark:text-gray-400 mb-4">
+            Manage which products belong to this category. You cannot delete the category until all products are removed or reassigned.
           </p>
+          <div v-if="productsInCategory.length === 0" class="text-center py-8 text-gray-500 dark:text-gray-400">
+            No products in this category. Click “Add products” to assign products.
+          </div>
+          <div v-else class="space-y-2">
+            <div
+              v-for="row in productsInCategory"
+              :key="row.id"
+              class="flex items-center justify-between p-3 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800"
+            >
+              <div>
+                <p class="font-medium text-gray-900 dark:text-white">{{ row.product_name }}</p>
+                <p class="text-sm text-gray-500">{{ row.vendor_name }}</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  @click="router.visit(`/admin/products/${row.product_id}`)"
+                >
+                  View product
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="text-red-600 hover:text-red-700 hover:bg-red-50"
+                  @click="removeProduct(row.product_id)"
+                >
+                  <Trash2 class="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          </div>
         </CardContent>
       </Card>
     </div>

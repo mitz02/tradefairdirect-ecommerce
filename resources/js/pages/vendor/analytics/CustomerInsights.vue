@@ -44,7 +44,7 @@ const selectedRange = ref(props.dateRange)
 const handleRangeChange = (event) => {
   const range = event.target.value
   selectedRange.value = range
-  router.get('/vendor/analytics/customer-insights', { range }, {
+  router.get(route('vendor.analytics.customer-insights'), { range }, {
     preserveState: true,
     preserveScroll: true,
   })

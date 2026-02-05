@@ -73,32 +73,39 @@ const newsletterName = ref('')
 const newsletterSubmitting = ref(false)
 const newsletterSuccess = ref(false)
 const newsletterError = ref('')
+const newsletterMessage = ref('')
 
 const subscribeNewsletter = async () => {
-  if (!newsletterEmail.value) {
+  const email = (newsletterEmail.value || '').trim()
+  if (!email) {
     newsletterError.value = 'Please enter your email address'
     return
   }
 
   newsletterSubmitting.value = true
   newsletterError.value = ''
+  newsletterSuccess.value = false
+  newsletterMessage.value = ''
 
   try {
-    const response = await router.post('/newsletter/subscribe', {
-      email: newsletterEmail.value,
-      name: newsletterName.value,
+    await router.post('/newsletter/subscribe', {
+      email,
+      name: (newsletterName.value || '').trim() || undefined,
     }, {
       preserveScroll: true,
       onSuccess: () => {
+        const flash = page.props.flash || {}
+        newsletterMessage.value = flash.success || flash.info || 'Thank you for subscribing! Check your email for updates.'
         newsletterSuccess.value = true
         newsletterEmail.value = ''
         newsletterName.value = ''
         setTimeout(() => {
           newsletterSuccess.value = false
+          newsletterMessage.value = ''
         }, 5000)
       },
       onError: (errors) => {
-        newsletterError.value = errors.email?.[0] || 'Something went wrong. Please try again.'
+        newsletterError.value = errors?.email?.[0] || 'Something went wrong. Please try again.'
       },
       onFinish: () => {
         newsletterSubmitting.value = false
@@ -619,7 +626,7 @@ onMounted(() => {
             <form @submit.prevent="subscribeNewsletter" class="space-y-3">
               <div v-if="newsletterSuccess" class="bg-green-500 text-white p-3 rounded-lg mb-3 flex items-center gap-2 text-sm">
                 <i class="bi bi-check-circle"></i>
-                <span>Thank you for subscribing! Check your email for confirmation.</span>
+                <span>{{ newsletterMessage || 'Thank you for subscribing! Check your email for confirmation.' }}</span>
               </div>
               
               <div v-if="newsletterError" class="bg-red-500 text-white p-3 rounded-lg mb-3 flex items-center gap-2 text-sm">

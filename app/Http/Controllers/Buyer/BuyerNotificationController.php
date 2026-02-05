@@ -13,9 +13,27 @@ class BuyerNotificationController extends Controller
     /**
      * Display a listing of notifications
      */
-    public function index(): Response
+    public function index(Request $request)
     {
         $buyer = auth()->user();
+        
+        if ($request->wantsJson()) {
+            $limit = (int) $request->get('limit', 10);
+            $notifications = $buyer->buyerNotifications()
+                ->latest()
+                ->limit($limit)
+                ->get()
+                ->map(fn ($n) => [
+                    'id' => $n->id,
+                    'title' => $n->title,
+                    'message' => $n->message,
+                    'link' => $n->action_url,
+                    'created_at' => $n->created_at?->toISOString(),
+                    'is_read' => $n->is_read,
+                ]);
+            $unreadCount = $buyer->buyerNotifications()->where('is_read', false)->count();
+            return response()->json(['notifications' => $notifications, 'unreadCount' => $unreadCount]);
+        }
         
         $notifications = $buyer->buyerNotifications()
             ->latest()

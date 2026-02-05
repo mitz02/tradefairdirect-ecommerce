@@ -24,6 +24,33 @@ class BuyerAddressController extends Controller
     }
 
     /**
+     * Show the form for creating a new address
+     */
+    public function create(Request $request): Response
+    {
+        return Inertia::render('buyer/addresses/Create', [
+            'returnTo' => $request->query('return_to'),
+        ]);
+    }
+
+    /**
+     * Show the form for editing an address
+     */
+    public function edit($address): Response
+    {
+        $buyer = auth()->user();
+        $buyerAddress = BuyerAddress::findOrFail($address);
+
+        if ($buyerAddress->buyer_id !== $buyer->id) {
+            abort(403);
+        }
+
+        return Inertia::render('buyer/addresses/Edit', [
+            'address' => $buyerAddress,
+        ]);
+    }
+
+    /**
      * Store a newly created address
      */
     public function store(Request $request)
@@ -38,23 +65,34 @@ class BuyerAddressController extends Controller
             'email' => 'nullable|email|max:255',
             'address_line_1' => 'required|string|max:255',
             'address_line_2' => 'nullable|string|max:255',
+            'closest_bus_stop' => 'nullable|string|max:255',
             'city' => 'required|string|max:100',
+            'town' => 'nullable|string|max:100',
             'state' => 'required|string|max:100',
-            'postal_code' => 'required|string|max:20',
             'country' => 'nullable|string|max:100',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
             'is_default' => 'boolean',
         ]);
 
         $validated['buyer_id'] = $buyer->id;
+        $validated['country'] = $validated['country'] ?? 'Nigeria';
 
         // If this is set as default, unset other defaults
         if ($validated['is_default'] ?? false) {
             $buyer->buyerAddresses()->update(['is_default' => false]);
         }
 
-        BuyerAddress::create($validated);
+        $address = BuyerAddress::create($validated);
 
-        return back()->with('success', 'Address added successfully.');
+        $returnTo = $request->input('return_to');
+        if ($returnTo === 'checkout') {
+            return redirect()->route('buyer.cart.index')
+                ->with('success', 'Address added successfully.')
+                ->with('selected_address_id', $address->id);
+        }
+
+        return redirect()->route('buyer.addresses.index')->with('success', 'Address added successfully.');
     }
 
     /**
@@ -77,12 +115,17 @@ class BuyerAddressController extends Controller
             'email' => 'nullable|email|max:255',
             'address_line_1' => 'required|string|max:255',
             'address_line_2' => 'nullable|string|max:255',
+            'closest_bus_stop' => 'nullable|string|max:255',
             'city' => 'required|string|max:100',
+            'town' => 'nullable|string|max:100',
             'state' => 'required|string|max:100',
-            'postal_code' => 'required|string|max:20',
             'country' => 'nullable|string|max:100',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
             'is_default' => 'boolean',
         ]);
+
+        $validated['country'] = $validated['country'] ?? 'Nigeria';
 
         // If this is set as default, unset other defaults
         if ($validated['is_default'] ?? false) {
@@ -91,7 +134,7 @@ class BuyerAddressController extends Controller
 
         $buyerAddress->update($validated);
 
-        return back()->with('success', 'Address updated successfully.');
+        return redirect()->route('buyer.addresses.index')->with('success', 'Address updated successfully.');
     }
 
     /**

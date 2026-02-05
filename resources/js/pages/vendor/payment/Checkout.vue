@@ -10,7 +10,11 @@ const props = defineProps({
   },
   bannerId: {
     type: Number,
-    required: true
+    default: null
+  },
+  sponsoredProductPendingId: {
+    type: Number,
+    default: null
   },
   amount: {
     type: Number,
@@ -47,7 +51,7 @@ onMounted(() => {
             </svg>
           </div>
           <h1 class="text-3xl font-bold text-gray-900 dark:text-white mb-2">Redirecting to Payment</h1>
-          <p class="text-gray-600 dark:text-gray-400">You will be redirected to Flutterwave to complete your banner promotion payment</p>
+          <p class="text-gray-600 dark:text-gray-400">{{ sponsoredProductPendingId ? 'You will be redirected to Flutterwave to complete your sponsored product payment' : 'You will be redirected to Flutterwave to complete your banner promotion payment' }}</p>
         </div>
 
         <div class="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 mb-6">

@@ -29,12 +29,14 @@ class VendorBanner extends Model
         'transaction_id',
         'payment_method',
         'admin_note',
+        'settings',
     ];
 
     protected $casts = [
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',
         'price' => 'decimal:2',
+        'settings' => 'array',
     ];
 
     public function bannerSlot(): BelongsTo

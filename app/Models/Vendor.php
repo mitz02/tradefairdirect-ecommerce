@@ -142,12 +142,14 @@ class Vendor extends Model
 
     public function earnings(): HasMany
     {
-        return $this->hasMany(VendorEarning::class, 'vendor_id');
+        // vendor_id in vendor_earnings references users.id, not vendors.id
+        return $this->hasMany(VendorEarning::class, 'vendor_id', 'user_id');
     }
 
     public function payoutRequests(): HasMany
     {
-        return $this->hasMany(VendorPayoutRequest::class, 'vendor_id');
+        // vendor_id in vendor_payout_requests references users.id
+        return $this->hasMany(VendorPayoutRequest::class, 'vendor_id', 'user_id');
     }
 
     public function invoices(): HasMany

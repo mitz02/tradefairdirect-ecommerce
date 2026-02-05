@@ -4,7 +4,7 @@ import { Link, usePage } from '@inertiajs/vue3'
 import {
   LayoutDashboard, Store, Users, Truck, Package, ShoppingCart, Ticket, BarChart3, Settings, Bell,
   FileText, CreditCard, UserCheck, UserX, ClipboardList, TrendingUp, DollarSign, Shield, AlertCircle, ShieldCheck, Tag, Image,
-  ChevronRight, Menu, Zap, Sparkles, Grid3x3, Crown, Briefcase
+  ChevronRight, Menu, Zap, Sparkles, Grid3x3, Crown, Briefcase, Scale
 } from 'lucide-vue-next'
 
 import Sheet from "@/components/ui/sheet.vue"
@@ -44,8 +44,10 @@ const navigationItems = [
       { to: "/admin/orders", icon: ShoppingCart, label: "Orders", badge: null },
       { to: "/admin/products", icon: Package, label: "Products", badge: null },
       { to: "/admin/categories", icon: Tag, label: "Categories", badge: null },
+      { to: "/admin/homepage-sections", icon: Grid3x3, label: "Homepage Sections", badge: null },
       { to: "/admin/banner-slots", icon: Image, label: "Banner Slots & Pricing", badge: null },
       { to: "/admin/banner-approvals", icon: Image, label: "Banner Approvals", badge: null },
+      { to: "/admin/admin-banners", icon: Image, label: "Admin Banners", badge: null },
       { to: "/admin/flash-sales/edit", icon: Zap, label: "Flash Sales", badge: null },
       { to: "/admin/sponsored-products", icon: Sparkles, label: "Sponsored Products", badge: null },
     ]
@@ -127,8 +129,10 @@ const navigationItems = [
           { to: "/admin/jobs/settings", icon: Settings, label: "Job Settings" },
         ],
       },
+      { to: "/admin/disputes", icon: Scale, label: "Disputes & Refunds", badge: null },
       { to: "/admin/notifications", icon: Bell, label: "Notifications", badge: null },
       { to: "/admin/settings", icon: Settings, label: "Settings", badge: null },
+      { to: "/admin/settings/shipping", icon: Truck, label: "Shipping Settings", badge: null },
       { to: "/admin/image-settings", icon: Image, label: "Image Settings", badge: null },
     ]
   }
